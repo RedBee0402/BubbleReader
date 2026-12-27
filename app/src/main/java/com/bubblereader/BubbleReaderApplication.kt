@@ -2,8 +2,8 @@ package com.bubblereader
 
 import android.app.Application
 import com.bubblereader.data.db.BubbleReaderDatabase
+import com.bubblereader.data.opds.OpdsClient
 import com.bubblereader.data.repository.ComicRepository
-import com.bubblereader.data.repository.ModelRepository
 import com.bubblereader.worker.ComicImportManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,23 +17,22 @@ class BubbleReaderApplication : Application() {
         BubbleReaderDatabase.getInstance(this)
     }
 
-    val modelRepository: ModelRepository by lazy {
-        ModelRepository(this)
-    }
-
     val comicImportManager: ComicImportManager by lazy {
         ComicImportManager(this, database)
     }
 
     val comicRepository: ComicRepository by lazy {
         ComicRepository(
-            database.comicDao(),
-            database.bubbleDao(),
-            comicImportManager,
-            cacheDir,
-            database,
+            comicDao = database.comicDao(),
+            chapterDao = database.chapterDao(),
+            readingEventDao = database.readingEventDao(),
+            importManager = comicImportManager,
+            cacheDir = cacheDir,
+            database = database,
         )
     }
+
+    val opdsClient: OpdsClient by lazy { OpdsClient() }
 
     override fun onCreate() {
         super.onCreate()

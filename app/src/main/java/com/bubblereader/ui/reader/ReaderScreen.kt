@@ -1,10 +1,14 @@
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
+
 package com.bubblereader.ui.reader
 
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -53,11 +57,13 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.ViewDay
-import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
@@ -110,6 +116,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
@@ -126,8 +133,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bubblereader.LocalVolumeKeyController
 import com.bubblereader.VolumeKeyListener
 import com.bubblereader.data.db.ChapterEntity
+import com.bubblereader.data.model.ComicMetadata
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
+import com.bubblereader.detection.ComicPanel
 import com.bubblereader.ui.FoldLayoutPolicy
 import com.bubblereader.ui.theme.Spacing
 import com.bubblereader.ui.theme.monoLabelStyle
@@ -145,6 +154,20 @@ private val WEBTOON_PADDING_OPTIONS: List<Pair<Float, String>> = listOf(
     0.24f to "24%",
 )
 
+private val READER_MODES = listOf(ReadingMode.PAGED, ReadingMode.VERTICAL, ReadingMode.WEBTOON)
+
+private fun ReadingMode.modeLabel(): String = when (this) {
+    ReadingMode.PAGED -> "Постранично"
+    ReadingMode.VERTICAL -> "Вертикально"
+    ReadingMode.WEBTOON -> "Вебтун"
+}
+
+private fun ReadingMode.shortLabel(): String = when (this) {
+    ReadingMode.PAGED -> "Страницы"
+    ReadingMode.VERTICAL -> "Вертикально"
+    ReadingMode.WEBTOON -> "Вебтун"
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -158,30 +181,35 @@ fun ReaderScreen(
     onNavigateBack: () -> Unit,
 ) {
     val comic by viewModel.comic.collectAsStateWithLifecycle()
-    val bubblesByPage by viewModel.bubblesByPage.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val chapterScanProgress by viewModel.chapterScanProgress.collectAsStateWithLifecycle()
+    val metadata by viewModel.metadata.collectAsStateWithLifecycle()
+    val metadataLoaded by viewModel.metadataLoaded.collectAsStateWithLifecycle()
     val currentPage by viewModel.currentPage.collectAsStateWithLifecycle()
-    val activeBubbleIndex by viewModel.activeBubbleIndex.collectAsStateWithLifecycle()
     val readingMode by viewModel.readingMode.collectAsStateWithLifecycle()
     val webtoonSidePadding by viewModel.webtoonSidePaddingFraction.collectAsStateWithLifecycle()
     val webtoonPageGapEnabled by viewModel.webtoonPageGapEnabled.collectAsStateWithLifecycle()
     val pageDimensionsByPage by viewModel.pageDimensionsByPage.collectAsStateWithLifecycle()
     val webtoonJumpRequest by viewModel.webtoonJumpRequest.collectAsStateWithLifecycle()
-    val bubbleZoomEnabled by viewModel.bubbleZoomEnabled.collectAsStateWithLifecycle()
-    val preferredMagnification by viewModel.preferredMagnification.collectAsStateWithLifecycle()
+    val verticalJumpRequest by viewModel.verticalJumpRequest.collectAsStateWithLifecycle()
+    val twoPageSpreadEnabled by viewModel.twoPageSpreadEnabled.collectAsStateWithLifecycle()
+    val spreadActiveFromViewModel by viewModel.spreadActive.collectAsStateWithLifecycle()
+    val guidedViewEnabled by viewModel.guidedViewEnabled.collectAsStateWithLifecycle()
+    val panels by viewModel.panels.collectAsStateWithLifecycle()
+    val activePanelIndex by viewModel.activePanelIndex.collectAsStateWithLifecycle()
+    val trimBordersEnabled by viewModel.trimBordersEnabled.collectAsStateWithLifecycle()
     val hudVisible by viewModel.hudVisible.collectAsStateWithLifecycle()
     val loadedPageBitmap by viewModel.loadedPageBitmap.collectAsStateWithLifecycle()
     val secondaryPageBitmap by viewModel.secondaryPageBitmap.collectAsStateWithLifecycle()
-    val spreadActiveFromViewModel by viewModel.spreadActive.collectAsStateWithLifecycle()
-    val twoPageSpreadEnabled by viewModel.twoPageSpreadEnabled.collectAsStateWithLifecycle()
+    val primaryTrimRect by viewModel.primaryTrimRect.collectAsStateWithLifecycle()
+    val secondaryTrimRect by viewModel.secondaryTrimRect.collectAsStateWithLifecycle()
     val pageEdgeColors by viewModel.pageEdgeColors.collectAsStateWithLifecycle()
     val isPageLoading by viewModel.isPageLoading.collectAsStateWithLifecycle()
     val loadError by viewModel.loadError.collectAsStateWithLifecycle()
 
     var showChaptersSheet by rememberSaveable { mutableStateOf(false) }
+    var showMetadataDialog by rememberSaveable { mutableStateOf(false) }
 
-    // Window metrics follow the app window, so this also works in split-screen and desktop mode.
     val configuration = LocalConfiguration.current
     val windowInfo = LocalWindowInfo.current
     val density = LocalDensity.current
@@ -205,21 +233,16 @@ fun ReaderScreen(
     val shouldUseSpread = readingMode == ReadingMode.PAGED &&
         twoPageSpreadEnabled &&
         wideLandscape &&
+        !guidedViewEnabled &&
         totalPagesForLayout > 1
     LaunchedEffect(shouldUseSpread) {
         viewModel.setSpreadActive(shouldUseSpread)
     }
-    val spreadActive = spreadActiveFromViewModel && readingMode == ReadingMode.PAGED
-    val visiblePages = if (spreadActive) {
-        FoldLayoutPolicy.spreadPages(currentPage, totalPagesForLayout.coerceAtLeast(1), spreadActive = true)
-    } else {
-        listOf(currentPage)
-    }
+    val spreadActive = spreadActiveFromViewModel &&
+        readingMode == ReadingMode.PAGED &&
+        !guidedViewEnabled
 
     val readingDirection = comic?.readingDirection ?: ReadingDirection.LTR
-    val visibleBubbles = remember(visiblePages, bubblesByPage) {
-        visiblePages.flatMap { pageIndex -> bubblesByPage[pageIndex] ?: emptyList() }
-    }
     val activeChapter = remember(chapters, currentPage) {
         if (chapters.size < 2) {
             null
@@ -229,15 +252,9 @@ fun ReaderScreen(
                 ?: chapters.firstOrNull()
         }
     }
-    val activeBubble = if (bubbleZoomEnabled && activeBubbleIndex in visibleBubbles.indices) {
-        visibleBubbles[activeBubbleIndex]
-    } else {
-        null
-    }
 
-    val webtoonBeatCommands = remember {
-        MutableSharedFlow<WebtoonBeatCommand>(extraBufferCapacity = 4)
-    }
+    val webtoonBeatCommands = remember { MutableSharedFlow<WebtoonBeatCommand>(extraBufferCapacity = 4) }
+    val verticalBeatCommands = remember { MutableSharedFlow<WebtoonBeatCommand>(extraBufferCapacity = 4) }
     var webtoonZoomScale by remember { mutableFloatStateOf(1f) }
 
     val motionScheme = MaterialTheme.motionScheme
@@ -262,19 +279,13 @@ fun ReaderScreen(
     val view = LocalView.current
     val isSystemDark = isSystemInDarkTheme()
     val lightStatusBars = targetTopColor.luminance() > 0.5f
-    val lightNavigationBars = if (readingMode == ReadingMode.WEBTOON) {
-        targetTopColor.luminance() > 0.5f
-    } else {
-        targetBottomColor.luminance() > 0.5f
-    }
-
+    val lightNavigationBars = targetTopColor.luminance() > 0.5f
     LaunchedEffect(view, lightStatusBars, lightNavigationBars) {
         val window = view.context.findActivity()?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, view)
         controller.isAppearanceLightStatusBars = lightStatusBars
         controller.isAppearanceLightNavigationBars = lightNavigationBars
     }
-
     DisposableEffect(view, isSystemDark) {
         onDispose {
             val window = view.context.findActivity()?.window ?: return@onDispose
@@ -284,36 +295,22 @@ fun ReaderScreen(
         }
     }
 
-    BackHandler(enabled = activeBubble != null) {
-        viewModel.dismissActiveBubble()
-    }
-
     val latestReadingMode by rememberUpdatedState(readingMode)
-    val latestActiveBubbleForKeys by rememberUpdatedState(activeBubble)
-    val latestReadingDirectionForKeys by rememberUpdatedState(readingDirection)
     val latestHudVisible by rememberUpdatedState(hudVisible)
 
     fun handleStepForward() {
-        if (latestReadingMode == ReadingMode.WEBTOON) {
-            if (latestActiveBubbleForKeys != null) {
-                viewModel.stepBubbleInWebtoon(true)
-            } else {
-                webtoonBeatCommands.tryEmit(WebtoonBeatCommand.SCROLL_DOWN)
-            }
-        } else {
-            viewModel.stepForward()
+        when (latestReadingMode) {
+            ReadingMode.WEBTOON -> webtoonBeatCommands.tryEmit(WebtoonBeatCommand.SCROLL_DOWN)
+            ReadingMode.VERTICAL -> verticalBeatCommands.tryEmit(WebtoonBeatCommand.SCROLL_DOWN)
+            ReadingMode.PAGED -> viewModel.stepForward()
         }
     }
 
     fun handleStepBackward() {
-        if (latestReadingMode == ReadingMode.WEBTOON) {
-            if (latestActiveBubbleForKeys != null) {
-                viewModel.stepBubbleInWebtoon(false)
-            } else {
-                webtoonBeatCommands.tryEmit(WebtoonBeatCommand.SCROLL_UP)
-            }
-        } else {
-            viewModel.stepBackward()
+        when (latestReadingMode) {
+            ReadingMode.WEBTOON -> webtoonBeatCommands.tryEmit(WebtoonBeatCommand.SCROLL_UP)
+            ReadingMode.VERTICAL -> verticalBeatCommands.tryEmit(WebtoonBeatCommand.SCROLL_UP)
+            ReadingMode.PAGED -> viewModel.stepBackward()
         }
     }
 
@@ -331,9 +328,7 @@ fun ReaderScreen(
             }
         }
         volumeKeyController?.registerListener(listener)
-        onDispose {
-            volumeKeyController?.unregisterListener(listener)
-        }
+        onDispose { volumeKeyController?.unregisterListener(listener) }
     }
 
     val focusRequester = remember { FocusRequester() }
@@ -349,53 +344,37 @@ fun ReaderScreen(
             .onPreviewKeyEvent { event ->
                 if (event.key == Key.VolumeDown || event.key == Key.VolumeUp) {
                     if (event.type == KeyEventType.KeyDown) {
-                        if (event.key == Key.VolumeDown) {
-                            handleStepForward()
-                        } else {
-                            handleStepBackward()
-                        }
+                        if (event.key == Key.VolumeDown) handleStepForward() else handleStepBackward()
                     }
                     return@onPreviewKeyEvent true
                 }
                 if (event.type == KeyEventType.KeyDown) {
-                    val isRtl = latestReadingDirectionForKeys == ReadingDirection.RTL
+                    val isRtl = readingDirection == ReadingDirection.RTL
                     when (event.key) {
                         Key.DirectionRight -> {
                             if (isRtl) handleStepBackward() else handleStepForward()
                             true
                         }
-
                         Key.DirectionLeft -> {
                             if (isRtl) handleStepForward() else handleStepBackward()
                             true
                         }
-
                         Key.DirectionDown, Key.PageDown, Key.Spacebar -> {
                             handleStepForward()
                             true
                         }
-
                         Key.DirectionUp, Key.PageUp -> {
                             handleStepBackward()
                             true
                         }
-
                         Key.Escape -> {
-                            when {
-                                latestActiveBubbleForKeys != null -> {
-                                    viewModel.dismissActiveBubble()
-                                    true
-                                }
-
-                                latestHudVisible -> {
-                                    viewModel.hideHud()
-                                    true
-                                }
-
-                                else -> false
+                            if (latestHudVisible) {
+                                viewModel.hideHud()
+                                true
+                            } else {
+                                false
                             }
                         }
-
                         else -> false
                     }
                 } else {
@@ -404,8 +383,6 @@ fun ReaderScreen(
             },
     ) {
         val rootMaxHeight = maxHeight
-        // On the unfolded Fold 8 inner display, park HUD surfaces on the end half so the
-        // crease/hinge stays clear. Narrow cover-screen windows keep the centered HUD.
         val hudMaxWidth = if (wideLandscape) {
             ((maxWidth - Spacing.xl * 2f) / 2f).coerceIn(300.dp, 600.dp)
         } else {
@@ -426,13 +403,13 @@ fun ReaderScreen(
                     modifier = Modifier.widthIn(max = 420.dp),
                 ) {
                     Text(
-                        text = "Couldn't open comic",
+                        text = "Не удалось открыть комикс",
                         style = MaterialTheme.typography.titleMediumEmphasized,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = loadError ?: "Unable to open comic file.",
+                        text = loadError ?: "Файл недоступен.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -441,405 +418,111 @@ fun ReaderScreen(
                         onClick = onNavigateBack,
                         shapes = ButtonDefaults.shapes(),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(Spacing.s))
-                        Text("Back to library")
+                        Text("В библиотеку")
                     }
                 }
             }
-        } else if (readingMode == ReadingMode.WEBTOON) {
-            val totalPages = viewModel.totalPageCount().coerceAtLeast(comic?.pageCount ?: 0)
-            WebtoonReaderView(
-                totalPages = totalPages,
-                pageDimensionsByPage = pageDimensionsByPage,
-                bubblesByPage = bubblesByPage,
-                currentPage = currentPage,
-                activeBubble = activeBubble,
-                bubbleZoomEnabled = bubbleZoomEnabled,
-                preferredMagnification = preferredMagnification,
-                sidePaddingFraction = webtoonSidePadding,
-                pageGapEnabled = webtoonPageGapEnabled,
-                backgroundColor = animatedTopColor,
-                jumpRequest = webtoonJumpRequest,
-                beatCommands = webtoonBeatCommands,
-                onVisiblePageChanged = { pageIdx, slicesByPage ->
-                    viewModel.onWebtoonVisiblePageChanged(pageIdx, slicesByPage)
-                },
-                onZoomScaleChanged = { scale ->
-                    webtoonZoomScale = scale
-                },
-                onTapBubble = { pageIdx, bubbleIdx ->
-                    viewModel.focusBubbleInWebtoon(pageIdx, bubbleIdx)
-                },
-                onStepBubble = { forward ->
-                    viewModel.stepBubbleInWebtoon(forward)
-                },
-                onDismissBubble = { viewModel.dismissActiveBubble() },
-                onToggleHud = { viewModel.toggleHud() },
-                onHideHud = { viewModel.hideHud() },
-                onNavigateBack = {
-                    viewModel.markCompleted()
-                    onNavigateBack()
-                },
-                getCachedSlice = { slice -> viewModel.getCachedSlice(slice) },
-                loadSlice = { slice -> viewModel.getOrLoadSlice(slice) },
-                getCachedPage = { pageIdx -> viewModel.getCachedPage(pageIdx) },
-                loadPage = { pageIdx -> viewModel.getOrLoadPage(pageIdx) },
-                getCachedCutout = { bubbleId -> viewModel.getCachedBubbleCutout(bubbleId) },
-                extractCutout = { bmp, bubble -> viewModel.getOrExtractBubbleCutout(bmp, bubble) },
-                readingDirection = readingDirection,
-                modifier = Modifier.fillMaxSize(),
-            )
         } else {
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                val density = LocalDensity.current
-                val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-                val bubbleHitSlopPx = with(density) { 12.dp.toPx() }
-                val hingeGapPx = with(density) { 10.dp.toPx() }
-                val overlayHingeGuardPx = hingeGapPx / 2f + with(density) { 8.dp.toPx() }
-                val safeDrawingPadding = WindowInsets.safeDrawing.asPaddingValues()
-                val safeTopPx = maxOf(
-                    viewportH * 0.04f,
-                    with(density) { (safeDrawingPadding.calculateTopPadding() + 12.dp).toPx() },
-                )
-                val safeBottomPx = maxOf(
-                    viewportH * 0.04f,
-                    with(density) { (safeDrawingPadding.calculateBottomPadding() + 12.dp).toPx() },
-                )
-
-                fun fitPageInRect(
-                    pageIndex: Int,
-                    bitmap: Bitmap,
-                    rectLeft: Float,
-                    rectTop: Float,
-                    rectWidth: Float,
-                    rectHeight: Float,
-                ): PagedPageLayout {
-                    val fit = min(
-                        rectWidth.coerceAtLeast(1f) / bitmap.width.toFloat(),
-                        rectHeight.coerceAtLeast(1f) / bitmap.height.toFloat(),
-                    )
-                    val drawnWidth = bitmap.width * fit
-                    val drawnHeight = bitmap.height * fit
-                    return PagedPageLayout(
-                        pageIndex = pageIndex,
-                        bitmap = bitmap,
-                        left = rectLeft + (rectWidth - drawnWidth) / 2f,
-                        top = rectTop + (rectHeight - drawnHeight) / 2f,
-                        width = drawnWidth,
-                        height = drawnHeight,
-                    )
-                }
-
-                val expectSecondaryPage = spreadActive && currentPage + 1 < totalPagesForLayout
-                val primaryBmp = loadedPageBitmap
-                    ?.takeIf { it.pageIndex == currentPage && it.bitmap.isUsablePageBitmap() }
-                    ?.bitmap
-                val secondaryBmp = if (expectSecondaryPage) {
-                    secondaryPageBitmap
-                        ?.takeIf { it.pageIndex == currentPage + 1 && it.bitmap.isUsablePageBitmap() }
-                        ?.bitmap
-                } else {
-                    null
-                }
-                // While a spread loads, reveal both pages together. If the second page fails
-                // to decode, fall back to the primary page in the normal single-page layout.
-                val pagesReady = primaryBmp != null &&
-                    (!expectSecondaryPage || secondaryBmp != null || !isPageLoading)
-                val showSpreadLayout = pagesReady && expectSecondaryPage && secondaryBmp != null
-
-                val pageLayouts = when {
-                    !pagesReady -> emptyList()
-                    showSpreadLayout -> {
-                        val splitX = viewportW / 2f
-                        val leftRectWidth = (splitX - hingeGapPx / 2f).coerceAtLeast(1f)
-                        val rightRectLeft = splitX + hingeGapPx / 2f
-                        val rightRectWidth = (viewportW - rightRectLeft).coerceAtLeast(1f)
-                        val firstPageOnRight = readingDirection == ReadingDirection.RTL
-                        val primaryLeft = if (firstPageOnRight) rightRectLeft else 0f
-                        val primaryRectWidth = if (firstPageOnRight) rightRectWidth else leftRectWidth
-                        val secondaryLeft = if (firstPageOnRight) 0f else rightRectLeft
-                        val secondaryRectWidth = if (firstPageOnRight) leftRectWidth else rightRectWidth
-                        listOf(
-                            fitPageInRect(
-                                pageIndex = currentPage,
-                                bitmap = primaryBmp,
-                                rectLeft = primaryLeft,
-                                rectTop = 0f,
-                                rectWidth = primaryRectWidth,
-                                rectHeight = viewportH,
-                            ),
-                            fitPageInRect(
-                                pageIndex = currentPage + 1,
-                                bitmap = secondaryBmp,
-                                rectLeft = secondaryLeft,
-                                rectTop = 0f,
-                                rectWidth = secondaryRectWidth,
-                                rectHeight = viewportH,
-                            ),
-                        )
-                    }
-                    else -> listOf(
-                        fitPageInRect(
-                            pageIndex = currentPage,
-                            bitmap = primaryBmp,
-                            rectLeft = 0f,
-                            rectTop = 0f,
-                            rectWidth = viewportW,
-                            rectHeight = viewportH,
-                        )
+            when (readingMode) {
+                ReadingMode.WEBTOON -> {
+                    val totalPages = totalPagesForLayout.coerceAtLeast(1)
+                    WebtoonReaderView(
+                        totalPages = totalPages,
+                        pageDimensionsByPage = pageDimensionsByPage,
+                        bubblesByPage = emptyMap(),
+                        currentPage = currentPage,
+                        activeBubble = null,
+                        bubbleZoomEnabled = false,
+                        preferredMagnification = 1f,
+                        sidePaddingFraction = webtoonSidePadding,
+                        pageGapEnabled = webtoonPageGapEnabled,
+                        backgroundColor = animatedTopColor,
+                        jumpRequest = webtoonJumpRequest,
+                        beatCommands = webtoonBeatCommands,
+                        onVisiblePageChanged = { pageIdx, slicesByPage ->
+                            viewModel.onWebtoonVisiblePageChanged(pageIdx, slicesByPage)
+                        },
+                        onZoomScaleChanged = { scale -> webtoonZoomScale = scale },
+                        onTapBubble = { _, _ -> },
+                        onStepBubble = { forward ->
+                            if (forward) webtoonBeatCommands.tryEmit(WebtoonBeatCommand.SCROLL_DOWN)
+                            else webtoonBeatCommands.tryEmit(WebtoonBeatCommand.SCROLL_UP)
+                        },
+                        onDismissBubble = {},
+                        onToggleHud = { viewModel.toggleHud() },
+                        onHideHud = { viewModel.hideHud() },
+                        onNavigateBack = {
+                            viewModel.markCompleted()
+                            onNavigateBack()
+                        },
+                        getCachedSlice = { slice -> viewModel.getCachedSlice(slice) },
+                        loadSlice = { slice -> viewModel.getOrLoadSlice(slice) },
+                        getCachedPage = { pageIdx -> viewModel.getCachedPage(pageIdx) },
+                        loadPage = { pageIdx -> viewModel.getOrLoadPage(pageIdx) },
+                        getCachedCutout = { null },
+                        extractCutout = { _, _ -> null },
+                        readingDirection = readingDirection,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
-                val activePageLayout = activeBubble?.let { bubble ->
-                    pageLayouts.firstOrNull { it.pageIndex == bubble.pageIndex }
+                ReadingMode.VERTICAL -> {
+                    val totalPages = totalPagesForLayout.coerceAtLeast(1)
+                    VerticalReaderView(
+                        totalPages = totalPages,
+                        pageDimensionsByPage = pageDimensionsByPage,
+                        currentPage = currentPage,
+                        jumpRequest = verticalJumpRequest,
+                        beatCommands = verticalBeatCommands,
+                        backgroundColor = animatedTopColor,
+                        onVisiblePageChanged = { pageIdx -> viewModel.onVerticalVisiblePageChanged(pageIdx) },
+                        onToggleHud = { viewModel.toggleHud() },
+                        getCachedPage = { pageIdx -> viewModel.getCachedPage(pageIdx) },
+                        loadPage = { pageIdx -> viewModel.getOrLoadPage(pageIdx) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
-
-                // In spread mode, keep the pop-out bubble on its own half of the fold.
-                val activeOverlayViewport = if (showSpreadLayout && activePageLayout != null) {
-                    val splitX = viewportW / 2f
-                    val activeOnLeftHalf = activePageLayout.left + activePageLayout.width / 2f <= splitX
-                    if (activeOnLeftHalf) {
-                        ReaderOverlayViewport(
-                            left = 0f,
-                            width = (splitX - overlayHingeGuardPx).coerceAtLeast(viewportW * 0.3f),
+                ReadingMode.PAGED -> {
+                    if (guidedViewEnabled) {
+                        GuidedReaderContent(
+                            viewModel = viewModel,
+                            loadedPrimary = loadedPageBitmap,
+                            panels = panels,
+                            activePanelIndex = activePanelIndex,
+                            currentPage = currentPage,
+                            readingDirection = readingDirection,
+                            topColor = animatedTopColor,
+                            bottomColor = animatedBottomColor,
+                            isPageLoading = isPageLoading,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        ReaderOverlayViewport(
-                            left = splitX + overlayHingeGuardPx,
-                            width = (viewportW - splitX - overlayHingeGuardPx).coerceAtLeast(viewportW * 0.3f),
+                        PagedReaderContent(
+                            viewModel = viewModel,
+                            loadedPrimary = loadedPageBitmap,
+                            loadedSecondary = secondaryPageBitmap,
+                            primaryTrimRect = primaryTrimRect,
+                            secondaryTrimRect = secondaryTrimRect,
+                            currentPage = currentPage,
+                            totalPages = totalPagesForLayout.coerceAtLeast(1),
+                            spreadActive = spreadActive,
+                            readingDirection = readingDirection,
+                            topColor = animatedTopColor,
+                            bottomColor = animatedBottomColor,
+                            isPageLoading = isPageLoading,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
-                } else {
-                    ReaderOverlayViewport(left = 0f, width = viewportW)
-                }
-
-                val primaryLayoutForGradient = pageLayouts.firstOrNull { it.pageIndex == currentPage }
-                    ?: pageLayouts.firstOrNull()
-                val topStop = if (primaryLayoutForGradient == null || primaryLayoutForGradient.top <= 1f) {
-                    0f
-                } else {
-                    (primaryLayoutForGradient.top / viewportH + 0.01f).coerceIn(0.01f, 0.49f)
-                }
-                val bottomStop = if (
-                    primaryLayoutForGradient == null ||
-                    primaryLayoutForGradient.top + primaryLayoutForGradient.height >= viewportH - 1f
-                ) {
-                    1f
-                } else {
-                    ((primaryLayoutForGradient.top + primaryLayoutForGradient.height) / viewportH - 0.01f)
-                        .coerceIn(0.51f, 0.99f)
-                }
-
-                val latestPageLayouts by rememberUpdatedState(pageLayouts)
-                val latestShowSpreadLayout by rememberUpdatedState(showSpreadLayout)
-                val latestBubblesByPage by rememberUpdatedState(bubblesByPage)
-                val latestActiveBubble by rememberUpdatedState(activeBubble)
-                val latestActivePageLayout by rememberUpdatedState(activePageLayout)
-                val latestOverlayViewport by rememberUpdatedState(activeOverlayViewport)
-                val latestViewportH by rememberUpdatedState(viewportH)
-                val latestBubbleZoomEnabled by rememberUpdatedState(bubbleZoomEnabled)
-                val latestPreferredMagnification by rememberUpdatedState(preferredMagnification)
-                val latestReadingDirection by rememberUpdatedState(readingDirection)
-                val latestSafeTopPx by rememberUpdatedState(safeTopPx)
-                val latestSafeBottomPx by rememberUpdatedState(safeBottomPx)
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0f to animatedTopColor,
-                                    topStop to animatedTopColor,
-                                    bottomStop to animatedBottomColor,
-                                    1f to animatedBottomColor,
-                                ),
-                            ),
-                        )
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { offset ->
-                                    val currentActive = latestActiveBubble
-                                    val currentActiveLayout = latestActivePageLayout
-                                    if (currentActive != null && currentActiveLayout != null) {
-                                        val overlayViewport = latestOverlayViewport
-                                        val overlayBounds = computeBubbleZoomOverlayBounds(
-                                            origLeft = currentActiveLayout.left +
-                                                currentActive.normLeft * currentActiveLayout.width,
-                                            origTop = currentActiveLayout.top +
-                                                currentActive.normTop * currentActiveLayout.height,
-                                            origWidth = (currentActive.normRight - currentActive.normLeft) *
-                                                currentActiveLayout.width,
-                                            origHeight = (currentActive.normBottom - currentActive.normTop) *
-                                                currentActiveLayout.height,
-                                            viewportWidth = overlayViewport.width,
-                                            viewportHeight = latestViewportH,
-                                            preferredMagnification = latestPreferredMagnification,
-                                            safeTopPx = latestSafeTopPx,
-                                            safeBottomPx = latestSafeBottomPx,
-                                            viewportLeft = overlayViewport.left,
-                                        )
-                                        val tappedInsideOverlay =
-                                            offset.x in overlayBounds.left..(overlayBounds.left + overlayBounds.width) &&
-                                                offset.y in overlayBounds.top..(overlayBounds.top + overlayBounds.height)
-                                        if (tappedInsideOverlay) {
-                                            viewModel.dismissActiveBubble()
-                                            return@detectTapGestures
-                                        }
-                                    }
-
-                                    if (latestBubbleZoomEnabled) {
-                                        val hitLayout = latestPageLayouts.lastOrNull { layout ->
-                                            offset.x in layout.left..(layout.left + layout.width) &&
-                                                offset.y in layout.top..(layout.top + layout.height)
-                                        }
-                                        if (hitLayout != null) {
-                                            val pageBubbles = latestBubblesByPage[hitLayout.pageIndex]
-                                                ?: emptyList()
-                                            if (pageBubbles.isNotEmpty()) {
-                                                val normX = ((offset.x - hitLayout.left) / hitLayout.width)
-                                                    .coerceIn(0f, 1f)
-                                                val normY = ((offset.y - hitLayout.top) / hitLayout.height)
-                                                    .coerceIn(0f, 1f)
-                                                val tappedIdx = WebtoonStripPlanner.findTappedBubble(
-                                                    bubbles = pageBubbles,
-                                                    tapNormX = normX,
-                                                    tapNormY = normY,
-                                                    hitSlopNormX = (bubbleHitSlopPx / hitLayout.width)
-                                                        .coerceIn(0f, 0.25f),
-                                                    hitSlopNormY = (bubbleHitSlopPx / hitLayout.height)
-                                                        .coerceIn(0f, 0.25f),
-                                                    pageAspectRatio = (hitLayout.width / hitLayout.height)
-                                                        .coerceIn(0.05f, 20f),
-                                                )
-                                                if (tappedIdx != null) {
-                                                    viewModel.focusBubbleOnPage(hitLayout.pageIndex, tappedIdx)
-                                                    return@detectTapGestures
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    val isRtl = latestReadingDirection == ReadingDirection.RTL
-                                    val width = size.width.toFloat().coerceAtLeast(1f)
-                                    val fractionX = offset.x / width
-                                    if (latestShowSpreadLayout) {
-                                        // Each half turns pages; a narrow band around the hinge toggles the HUD.
-                                        when {
-                                            fractionX < 0.46f -> if (isRtl) {
-                                                viewModel.stepForward()
-                                            } else {
-                                                viewModel.stepBackward()
-                                            }
-
-                                            fractionX > 0.54f -> if (isRtl) {
-                                                viewModel.stepBackward()
-                                            } else {
-                                                viewModel.stepForward()
-                                            }
-
-                                            else -> {
-                                                if (currentActive != null) {
-                                                    viewModel.dismissActiveBubble()
-                                                } else {
-                                                    viewModel.toggleHud()
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        when {
-                                            fractionX < 0.35f -> if (isRtl) {
-                                                viewModel.stepForward()
-                                            } else {
-                                                viewModel.stepBackward()
-                                            }
-
-                                            fractionX > 0.65f -> if (isRtl) {
-                                                viewModel.stepBackward()
-                                            } else {
-                                                viewModel.stepForward()
-                                            }
-
-                                            else -> {
-                                                if (currentActive != null) {
-                                                    viewModel.dismissActiveBubble()
-                                                } else {
-                                                    viewModel.toggleHud()
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                        },
-                )
-
-                if (pageLayouts.isNotEmpty()) {
-                    val pageDescription = pageLayouts.joinToString(", ") { "Page ${it.pageIndex + 1}" }
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .semantics { contentDescription = pageDescription },
-                    ) {
-                        pageLayouts.forEach { layout ->
-                            drawImage(
-                                image = layout.bitmap.asImageBitmap(),
-                                srcOffset = IntOffset.Zero,
-                                srcSize = IntSize(layout.bitmap.width, layout.bitmap.height),
-                                dstOffset = IntOffset(
-                                    layout.left.roundToInt(),
-                                    layout.top.roundToInt(),
-                                ),
-                                dstSize = IntSize(
-                                    layout.width.roundToInt().coerceAtLeast(1),
-                                    layout.height.roundToInt().coerceAtLeast(1),
-                                ),
-                                filterQuality = FilterQuality.Medium,
-                            )
-                        }
-                    }
-                    val overlayedLayout = activePageLayout
-                    if (activeBubble != null && overlayedLayout != null) {
-                        BubbleZoomOverlay(
-                            pageBitmap = overlayedLayout.bitmap,
-                            activeBubble = activeBubble,
-                            origLeft = overlayedLayout.left +
-                                activeBubble.normLeft * overlayedLayout.width,
-                            origTop = overlayedLayout.top +
-                                activeBubble.normTop * overlayedLayout.height,
-                            origWidth = (activeBubble.normRight - activeBubble.normLeft) *
-                                overlayedLayout.width,
-                            origHeight = (activeBubble.normBottom - activeBubble.normTop) *
-                                overlayedLayout.height,
-                            viewportWidth = activeOverlayViewport.width,
-                            viewportHeight = viewportH,
-                            preferredMagnification = preferredMagnification,
-                            getCachedCutout = { bubbleId -> viewModel.getCachedBubbleCutout(bubbleId) },
-                            extractCutout = { bitmap, bubble -> viewModel.getOrExtractBubbleCutout(bitmap, bubble) },
-                            safeTopPx = safeTopPx,
-                            safeBottomPx = safeBottomPx,
-                            viewportLeft = activeOverlayViewport.left,
-                        )
-                    }
-                }
-
-                if (isPageLoading && pageLayouts.isEmpty()) {
-                    ContainedLoadingIndicator(
-                        modifier = Modifier.align(Alignment.Center),
-                    )
                 }
             }
         }
 
+        // -----------------------------------------------------------------------------------
+        // Top HUD
+        // -----------------------------------------------------------------------------------
         AnimatedVisibility(
-            visible = hudVisible,
+            visible = hudVisible && loadError == null,
             enter = fadeIn(motionScheme.fastEffectsSpec()) +
                 slideInVertically(motionScheme.defaultSpatialSpec()) { -it },
             exit = fadeOut(motionScheme.fastEffectsSpec()) +
@@ -850,7 +533,6 @@ fun ReaderScreen(
                 .displayCutoutPadding()
                 .padding(horizontal = Spacing.l, vertical = Spacing.m),
         ) {
-            val activeComic = comic
             val totalPages = totalPagesForLayout.coerceAtLeast(1)
             Surface(
                 shape = MaterialTheme.shapes.extraLarge,
@@ -864,85 +546,65 @@ fun ReaderScreen(
                 Row(
                     modifier = Modifier.padding(horizontal = Spacing.s, vertical = Spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
                     IconButton(
                         onClick = onNavigateBack,
                         shapes = IconButtonDefaults.shapes(),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to library",
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "В библиотеку")
                     }
-
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = activeComic?.title ?: "Loading",
+                            text = comic?.title ?: "Загрузка…",
                             style = MaterialTheme.typography.titleMediumEmphasized,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         val chapterTag = activeChapter?.let { "${it.title} • " } ?: ""
-                        val modeTag = if (readingMode == ReadingMode.WEBTOON) " • Webtoon" else ""
-                        val bubbleText = if (bubbleZoomEnabled && visibleBubbles.isNotEmpty()) {
-                            if (activeBubbleIndex >= 0) {
-                                " • Bubble ${activeBubbleIndex + 1}/${visibleBubbles.size}"
-                            } else if (readingMode == ReadingMode.PAGED) {
-                                " • ${visibleBubbles.size} bubbles"
-                            } else {
-                                ""
+                        val pageInfo = when {
+                            guidedViewEnabled && readingMode == ReadingMode.PAGED -> {
+                                val panelTotal = panels.size.coerceAtLeast(1)
+                                "Стр. ${currentPage + 1}/$totalPages • Панель ${activePanelIndex.coerceIn(0, panelTotal - 1) + 1}/$panelTotal"
                             }
-                        } else {
-                            ""
-                        }
-                        val pageLabel = if (spreadActive && currentPage + 1 < totalPagesForLayout) {
-                            "Pages ${currentPage + 1}–${currentPage + 2}/$totalPages"
-                        } else {
-                            "Page ${currentPage + 1}/$totalPages"
+                            spreadActive && currentPage + 1 < totalPages -> {
+                                "Стр. ${currentPage + 1}–${currentPage + 2}/$totalPages"
+                            }
+                            else -> "Стр. ${currentPage + 1}/$totalPages"
                         }
                         Text(
-                            text = "${chapterTag}${pageLabel}${modeTag}${bubbleText}",
+                            text = "$chapterTag$pageInfo • ${readingMode.modeLabel()}",
                             style = monoSmallStyle(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-
-                    if (readingMode == ReadingMode.WEBTOON && webtoonZoomScale > 1.05f) {
-                        FilledTonalButton(
-                            onClick = { webtoonBeatCommands.tryEmit(WebtoonBeatCommand.RESET_ZOOM) },
-                            shapes = ButtonDefaults.shapes(),
-                            contentPadding = PaddingValues(horizontal = Spacing.m, vertical = Spacing.xs),
-                            modifier = Modifier.padding(end = Spacing.xs),
+                    if (metadataLoaded && metadata != null) {
+                        IconButton(
+                            onClick = {
+                                viewModel.hideHud()
+                                showMetadataDialog = true
+                            },
+                            shapes = IconButtonDefaults.shapes(),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FitScreen,
-                                contentDescription = "Reset strip zoom",
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(Spacing.xs))
-                            Text(
-                                text = String.format(Locale.US, "%.1fx", webtoonZoomScale),
-                                style = MaterialTheme.typography.labelMediumEmphasized,
-                            )
+                            Icon(Icons.Rounded.Info, contentDescription = "О комиксе")
                         }
-                    } else if (activeComic != null) {
+                    }
+                    if (comic != null) {
                         FilledTonalButton(
                             onClick = { viewModel.toggleReadingDirection() },
                             shapes = ButtonDefaults.shapes(),
                             contentPadding = PaddingValues(horizontal = Spacing.m, vertical = Spacing.xs),
-                            modifier = Modifier.padding(end = Spacing.xs),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SwapHoriz,
-                                contentDescription = "Toggle reading direction",
+                                contentDescription = "Направление чтения",
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(Spacing.xs))
                             Text(
-                                text = activeComic.readingDirection.name,
+                                text = if (readingDirection == ReadingDirection.RTL) "Манга" else "Запад",
                                 style = MaterialTheme.typography.labelMediumEmphasized,
                             )
                         }
@@ -951,8 +613,11 @@ fun ReaderScreen(
             }
         }
 
+        // -----------------------------------------------------------------------------------
+        // Bottom HUD
+        // -----------------------------------------------------------------------------------
         AnimatedVisibility(
-            visible = hudVisible,
+            visible = hudVisible && loadError == null,
             enter = fadeIn(motionScheme.fastEffectsSpec()) +
                 slideInVertically(motionScheme.defaultSpatialSpec()) { it },
             exit = fadeOut(motionScheme.fastEffectsSpec()) +
@@ -965,7 +630,9 @@ fun ReaderScreen(
         ) {
             val totalPages = totalPagesForLayout.coerceAtLeast(1)
             val maxSettingsCardHeight = (rootMaxHeight - 210.dp).coerceIn(112.dp, 360.dp)
-            var sliderPage by remember(currentPage) { mutableFloatStateOf(currentPage.toFloat()) }
+            var sliderPage by remember(currentPage, totalPages) {
+                mutableFloatStateOf(currentPage.coerceIn(0, totalPages - 1).toFloat())
+            }
 
             Column(
                 modifier = Modifier
@@ -988,88 +655,85 @@ fun ReaderScreen(
                             .padding(horizontal = Spacing.l, vertical = Spacing.m),
                         verticalArrangement = Arrangement.spacedBy(Spacing.m),
                     ) {
+                        // Reading mode selector
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                         ) {
-                            ToggleButton(
-                                checked = readingMode == ReadingMode.PAGED,
-                                onCheckedChange = { checked ->
-                                    if (checked) viewModel.setReadingMode(ReadingMode.PAGED)
-                                },
-                                shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .semantics { role = Role.RadioButton },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(Spacing.s))
-                                Text("Paged")
-                            }
-
-                            ToggleButton(
-                                checked = readingMode == ReadingMode.WEBTOON,
-                                onCheckedChange = { checked ->
-                                    if (checked) viewModel.setReadingMode(ReadingMode.WEBTOON)
-                                },
-                                shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .semantics { role = Role.RadioButton },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ViewDay,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(Spacing.s))
-                                Text("Webtoon")
-                            }
-                        }
-
-                        if (readingMode == ReadingMode.PAGED && wideLandscape) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(Spacing.m),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Two-page spread",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = "Side-by-side pages across the fold",
-                                        style = monoSmallStyle(),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                            READER_MODES.forEachIndexed { index, mode ->
+                                val shapes = when (index) {
+                                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                    READER_MODES.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                                 }
                                 ToggleButton(
-                                    checked = twoPageSpreadEnabled,
+                                    checked = readingMode == mode,
                                     onCheckedChange = { checked ->
-                                        viewModel.setTwoPageSpreadEnabled(checked)
+                                        if (checked) viewModel.setReadingMode(mode)
                                     },
-                                    contentPadding = PaddingValues(
-                                        horizontal = Spacing.m,
-                                        vertical = Spacing.xs,
-                                    ),
-                                    modifier = Modifier.semantics { role = Role.Switch },
+                                    shapes = shapes,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics { role = Role.RadioButton },
                                 ) {
                                     Text(
-                                        text = if (twoPageSpreadEnabled) "On" else "Off",
-                                        style = MaterialTheme.typography.labelMediumEmphasized,
+                                        text = mode.shortLabel(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
                                     )
                                 }
                             }
                         }
 
+                        if (readingMode == ReadingMode.PAGED) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                            ) {
+                                ToggleButton(
+                                    checked = guidedViewEnabled,
+                                    onCheckedChange = { checked -> viewModel.setGuidedViewEnabled(checked) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = if (wideLandscape) "Панели" else "По панелям",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (wideLandscape) {
+                                    ToggleButton(
+                                        checked = twoPageSpreadEnabled,
+                                        onCheckedChange = { checked -> viewModel.setTwoPageSpreadEnabled(checked) },
+                                        enabled = !guidedViewEnabled,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = "Разворот",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                ToggleButton(
+                                    checked = trimBordersEnabled,
+                                    onCheckedChange = { checked -> viewModel.setTrimBordersEnabled(checked) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = if (wideLandscape) "Поля" else "Обрезать поля",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Chapters
                         val scanProgress = chapterScanProgress
                         if (scanProgress != null) {
                             Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
@@ -1079,7 +743,7 @@ fun ReaderScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "Scanning chapters…",
+                                        text = "Поиск глав…",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -1106,7 +770,6 @@ fun ReaderScreen(
                             }
                             val relativePage = (chapterSliderPage.roundToInt() - chapStart + 1).coerceIn(1, chapPageCount)
                             val chapterPercent = ((relativePage.toFloat() / chapPageCount.toFloat()) * 100f).roundToInt()
-
                             Column {
                                 Row(
                                     modifier = Modifier
@@ -1124,7 +787,7 @@ fun ReaderScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
-                                            contentDescription = "Open chapters list",
+                                            contentDescription = "Список глав",
                                             tint = MaterialTheme.colorScheme.secondary,
                                             modifier = Modifier.size(16.dp),
                                         )
@@ -1181,7 +844,7 @@ fun ReaderScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Chapters",
+                                    text = "Главы",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1194,26 +857,18 @@ fun ReaderScreen(
                                             onClick = { viewModel.toggleChapterStartAtCurrentPage() },
                                             contentPadding = PaddingValues(horizontal = Spacing.s, vertical = 2.dp),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.BookmarkAdd,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(modifier = Modifier.width(Spacing.xs))
-                                            Text("Mark start", style = MaterialTheme.typography.labelMedium)
+                                            Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(Spacing.xs))
+                                            Text("Разметить начало", style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
                                     TextButton(
                                         onClick = { viewModel.scanChapters() },
                                         contentPadding = PaddingValues(horizontal = Spacing.s, vertical = 2.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Refresh,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(Spacing.xs))
-                                        Text("Scan", style = MaterialTheme.typography.labelMedium)
+                                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(Spacing.xs))
+                                        Text("Найти", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
@@ -1226,12 +881,12 @@ fun ReaderScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "Page",
+                                        text = "Страница",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = "${sliderPage.roundToInt() + 1} / $totalPages",
+                                        text = "${sliderPage.roundToInt().coerceIn(0, totalPages - 1) + 1} / $totalPages",
                                         style = monoLabelStyle(),
                                     )
                                 }
@@ -1239,9 +894,7 @@ fun ReaderScreen(
                                     value = sliderPage,
                                     onValueChange = { sliderPage = it },
                                     valueRange = 0f..(totalPages - 1).toFloat(),
-                                    onValueChangeFinished = {
-                                        viewModel.jumpToPage(sliderPage.roundToInt())
-                                    },
+                                    onValueChangeFinished = { viewModel.jumpToPage(sliderPage.roundToInt()) },
                                 )
                             }
                         }
@@ -1254,12 +907,16 @@ fun ReaderScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "Side padding",
+                                        text = if (webtoonZoomScale > 1.05f) {
+                                            String.format(Locale.US, "Масштаб %.1fx", webtoonZoomScale)
+                                        } else {
+                                            "Боковые поля"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = if (webtoonPageGapEnabled) "Spaced pages" else "Seamless strip",
+                                        text = if (webtoonPageGapEnabled) "С промежутками" else "Сплошная лента",
                                         style = monoSmallStyle(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -1294,55 +951,29 @@ fun ReaderScreen(
                                                     .weight(1f)
                                                     .semantics { role = Role.RadioButton },
                                             ) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    maxLines = 1,
-                                                )
+                                                Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                             }
                                         }
                                     }
-
                                     ToggleButton(
                                         checked = webtoonPageGapEnabled,
                                         onCheckedChange = { viewModel.toggleWebtoonPageGap() },
                                         contentPadding = PaddingValues(horizontal = Spacing.m, vertical = 6.dp),
                                     ) {
-                                        Text(
-                                            text = "Gaps",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                        )
+                                        Text("Промежутки", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                }
+                                if (webtoonZoomScale > 1.05f) {
+                                    TextButton(
+                                        onClick = { webtoonBeatCommands.tryEmit(WebtoonBeatCommand.RESET_ZOOM) },
+                                        contentPadding = PaddingValues(horizontal = Spacing.s, vertical = 2.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.FitScreen, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(Spacing.xs))
+                                        Text("Сбросить масштаб", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
-                        }
-
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = if (readingMode == ReadingMode.WEBTOON) {
-                                        "Tap-bubble zoom"
-                                    } else {
-                                        "Bubble magnification"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "%.2fx", preferredMagnification),
-                                    style = monoLabelStyle(),
-                                )
-                            }
-                            Slider(
-                                value = preferredMagnification,
-                                onValueChange = { viewModel.setMagnification(it) },
-                                enabled = bubbleZoomEnabled,
-                                valueRange = ReaderViewModel.MIN_MAGNIFICATION..ReaderViewModel.MAX_MAGNIFICATION,
-                            )
                         }
                     }
                 }
@@ -1355,249 +986,597 @@ fun ReaderScreen(
                         onClick = { handleStepBackward() },
                         shapes = IconButtonDefaults.shapes(),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.NavigateBefore,
-                            contentDescription = if (readingMode == ReadingMode.WEBTOON) {
-                                "Scroll up"
-                            } else {
-                                "Previous bubble or page"
-                            },
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.NavigateBefore, contentDescription = "Назад")
                     }
                     Spacer(modifier = Modifier.width(Spacing.xs))
-                    FilledTonalIconToggleButton(
-                        checked = bubbleZoomEnabled,
-                        onCheckedChange = { viewModel.toggleBubbleZoom() },
-                        shapes = IconButtonDefaults.toggleableShapes(),
+                    IconButton(
+                        onClick = { showChaptersSheet = true },
+                        shapes = IconButtonDefaults.shapes(),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ZoomIn,
-                            contentDescription = if (bubbleZoomEnabled) {
-                                "Disable Bubble Zoom"
-                            } else {
-                                "Enable Bubble Zoom"
-                            },
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, contentDescription = "Главы")
                     }
                     Spacer(modifier = Modifier.width(Spacing.xs))
-                    FilledTonalIconToggleButton(
-                        checked = readingMode == ReadingMode.WEBTOON,
-                        onCheckedChange = { checked ->
-                            viewModel.setReadingMode(if (checked) ReadingMode.WEBTOON else ReadingMode.PAGED)
-                        },
-                        shapes = IconButtonDefaults.toggleableShapes(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ViewDay,
-                            contentDescription = if (readingMode == ReadingMode.WEBTOON) {
-                                "Switch to Paged mode"
-                            } else {
-                                "Switch to Webtoon mode"
-                            },
-                        )
+                    if (readingMode == ReadingMode.PAGED) {
+                        FilledTonalIconToggleButton(
+                            checked = guidedViewEnabled,
+                            onCheckedChange = { checked -> viewModel.setGuidedViewEnabled(checked) },
+                            shapes = IconButtonDefaults.toggleableShapes(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ViewAgenda,
+                                contentDescription = if (guidedViewEnabled) "Обычный режим" else "Режим по панелям",
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(Spacing.xs))
                     }
-                    Spacer(modifier = Modifier.width(Spacing.xs))
                     IconButton(
                         onClick = { handleStepForward() },
                         shapes = IconButtonDefaults.shapes(),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.NavigateNext,
-                            contentDescription = if (readingMode == ReadingMode.WEBTOON) {
-                                "Scroll down"
-                            } else {
-                                "Next bubble or page"
-                            },
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.NavigateNext, contentDescription = "Вперёд")
                     }
                 }
             }
         }
 
-        if (showChaptersSheet) {
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            val totalPages = viewModel.totalPageCount().coerceAtLeast(1)
-            val isCurrentPageChapterStart = currentPage > 0 && chapters.any { it.startPage == currentPage }
-            val activeListIndex = chapters.indexOfFirst { it.id == activeChapter?.id }.coerceAtLeast(0)
-            val chapterListState = rememberLazyListState(initialFirstVisibleItemIndex = activeListIndex)
-
-            ModalBottomSheet(
-                onDismissRequest = { showChaptersSheet = false },
-                sheetState = sheetState,
+        // Subtle page/panel indicator while the HUD is hidden in Guided View.
+        if (guidedViewEnabled && readingMode == ReadingMode.PAGED && !hudVisible && panels.isNotEmpty() && loadError == null) {
+            val panelTotal = panels.size
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = Spacing.l),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
-                Column(
+                Text(
+                    text = "Стр. ${currentPage + 1} • Панель ${activePanelIndex.coerceIn(0, panelTotal - 1) + 1}/$panelTotal",
+                    modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.xs),
+                    style = monoSmallStyle(),
+                )
+            }
+        }
+
+        if (showChaptersSheet) {
+            ChaptersSheet(
+                chapters = chapters,
+                activeChapter = activeChapter,
+                currentPage = currentPage,
+                totalPages = totalPagesForLayout.coerceAtLeast(1),
+                scanning = chapterScanProgress != null,
+                onDismiss = { showChaptersSheet = false },
+                onRescan = {
+                    showChaptersSheet = false
+                    viewModel.scanChapters()
+                },
+                onToggleChapterStart = { viewModel.toggleChapterStartAtCurrentPage() },
+                onSelectChapter = { chapter ->
+                    viewModel.jumpToPage(chapter.startPage)
+                    showChaptersSheet = false
+                },
+            )
+        }
+
+        if (showMetadataDialog) {
+            val info = metadata
+            if (info != null) {
+                ComicInfoDialog(metadata = info, onDismiss = { showMetadataDialog = false })
+            }
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Paged / spread content
+// -------------------------------------------------------------------------------------------
+
+@Composable
+private fun PagedReaderContent(
+    viewModel: ReaderViewModel,
+    loadedPrimary: LoadedPageBitmap?,
+    loadedSecondary: LoadedPageBitmap?,
+    primaryTrimRect: PageCropRect?,
+    secondaryTrimRect: PageCropRect?,
+    currentPage: Int,
+    totalPages: Int,
+    spreadActive: Boolean,
+    readingDirection: ReadingDirection,
+    topColor: Color,
+    bottomColor: Color,
+    isPageLoading: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val density = LocalDensity.current
+        val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val hingeGapPx = with(density) { 10.dp.toPx() }
+
+        fun fitPageInRect(
+            pageIndex: Int,
+            bitmap: Bitmap,
+            crop: PageCropRect,
+            rectLeft: Float,
+            rectTop: Float,
+            rectWidth: Float,
+            rectHeight: Float,
+        ): PagedPageLayout {
+            val contentW = (bitmap.width * crop.width).coerceAtLeast(1f)
+            val contentH = (bitmap.height * crop.height).coerceAtLeast(1f)
+            val fit = min(
+                rectWidth.coerceAtLeast(1f) / contentW,
+                rectHeight.coerceAtLeast(1f) / contentH,
+            )
+            val drawnWidth = contentW * fit
+            val drawnHeight = contentH * fit
+            return PagedPageLayout(
+                pageIndex = pageIndex,
+                bitmap = bitmap,
+                crop = crop,
+                left = rectLeft + (rectWidth - drawnWidth) / 2f,
+                top = rectTop + (rectHeight - drawnHeight) / 2f,
+                width = drawnWidth,
+                height = drawnHeight,
+            )
+        }
+
+        val expectSecondaryPage = spreadActive && currentPage + 1 < totalPages
+        val primaryBmp = loadedPrimary
+            ?.takeIf { it.pageIndex == currentPage && it.bitmap.isUsablePageBitmap() }
+            ?.bitmap
+        val secondaryBmp = if (expectSecondaryPage) {
+            loadedSecondary
+                ?.takeIf { it.pageIndex == currentPage + 1 && it.bitmap.isUsablePageBitmap() }
+                ?.bitmap
+        } else {
+            null
+        }
+        val pagesReady = primaryBmp != null &&
+            (!expectSecondaryPage || secondaryBmp != null || !isPageLoading)
+        val showSpreadLayout = pagesReady && expectSecondaryPage && secondaryBmp != null
+        val primaryCrop = primaryTrimRect ?: FULL_CROP
+        val secondaryCrop = secondaryTrimRect ?: FULL_CROP
+
+        val pageLayouts = when {
+            !pagesReady -> emptyList()
+            showSpreadLayout -> {
+                val splitX = viewportW / 2f
+                val leftRectWidth = (splitX - hingeGapPx / 2f).coerceAtLeast(1f)
+                val rightRectLeft = splitX + hingeGapPx / 2f
+                val rightRectWidth = (viewportW - rightRectLeft).coerceAtLeast(1f)
+                val firstPageOnRight = readingDirection == ReadingDirection.RTL
+                val primaryLeft = if (firstPageOnRight) rightRectLeft else 0f
+                val primaryWidth = if (firstPageOnRight) rightRectWidth else leftRectWidth
+                val secondaryLeft = if (firstPageOnRight) 0f else rightRectLeft
+                val secondaryWidth = if (firstPageOnRight) leftRectWidth else rightRectWidth
+                buildList {
+                    add(fitPageInRect(currentPage, primaryBmp, primaryCrop, primaryLeft, 0f, primaryWidth, viewportH))
+                    add(fitPageInRect(currentPage + 1, secondaryBmp, secondaryCrop, secondaryLeft, 0f, secondaryWidth, viewportH))
+                }
+            }
+            else -> listOf(
+                fitPageInRect(currentPage, primaryBmp, primaryCrop, 0f, 0f, viewportW, viewportH)
+            )
+        }
+        val primaryLayout = pageLayouts.firstOrNull { it.pageIndex == currentPage } ?: pageLayouts.firstOrNull()
+        val topStop = if (primaryLayout == null || primaryLayout.top <= 1f) {
+            0f
+        } else {
+            (primaryLayout.top / viewportH + 0.01f).coerceIn(0.01f, 0.49f)
+        }
+        val bottomStop = if (primaryLayout == null || primaryLayout.top + primaryLayout.height >= viewportH - 1f) {
+            1f
+        } else {
+            ((primaryLayout.top + primaryLayout.height) / viewportH - 0.01f).coerceIn(0.51f, 0.99f)
+        }
+
+        val latestShowSpreadLayout by rememberUpdatedState(showSpreadLayout)
+        val latestReadingDirection by rememberUpdatedState(readingDirection)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to topColor,
+                            topStop to topColor,
+                            bottomStop to bottomColor,
+                            1f to bottomColor,
+                        ),
+                    ),
+                )
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val fractionX = offset.x / size.width.toFloat().coerceAtLeast(1f)
+                        val isRtl = latestReadingDirection == ReadingDirection.RTL
+                        if (latestShowSpreadLayout) {
+                            when {
+                                fractionX < 0.46f -> if (isRtl) viewModel.stepForward() else viewModel.stepBackward()
+                                fractionX > 0.54f -> if (isRtl) viewModel.stepBackward() else viewModel.stepForward()
+                                else -> viewModel.toggleHud()
+                            }
+                        } else {
+                            when {
+                                fractionX < 0.35f -> if (isRtl) viewModel.stepForward() else viewModel.stepBackward()
+                                fractionX > 0.65f -> if (isRtl) viewModel.stepBackward() else viewModel.stepForward()
+                                else -> viewModel.toggleHud()
+                            }
+                        }
+                    }
+                },
+        )
+
+        if (pageLayouts.isNotEmpty()) {
+            val description = pageLayouts.joinToString(", ") { "Страница ${it.pageIndex + 1}" }
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .semantics { contentDescription = description },
+            ) {
+                pageLayouts.forEach { layout ->
+                    val bmp = layout.bitmap
+                    val srcLeft = (layout.crop.left * bmp.width).roundToInt().coerceIn(0, bmp.width - 1)
+                    val srcTop = (layout.crop.top * bmp.height).roundToInt().coerceIn(0, bmp.height - 1)
+                    val srcW = ((layout.crop.right - layout.crop.left) * bmp.width)
+                        .roundToInt().coerceIn(1, bmp.width - srcLeft)
+                    val srcH = ((layout.crop.bottom - layout.crop.top) * bmp.height)
+                        .roundToInt().coerceIn(1, bmp.height - srcTop)
+                    drawImage(
+                        image = bmp.asImageBitmap(),
+                        srcOffset = IntOffset(srcLeft, srcTop),
+                        srcSize = IntSize(srcW, srcH),
+                        dstOffset = IntOffset(layout.left.roundToInt(), layout.top.roundToInt()),
+                        dstSize = IntSize(
+                            layout.width.roundToInt().coerceAtLeast(1),
+                            layout.height.roundToInt().coerceAtLeast(1),
+                        ),
+                        filterQuality = FilterQuality.Medium,
+                    )
+                }
+            }
+        }
+
+        if (isPageLoading && pageLayouts.isEmpty()) {
+            ContainedLoadingIndicator(modifier = Modifier.align(Alignment.Center))
+        } else if (!isPageLoading && pageLayouts.isEmpty()) {
+            Text(
+                text = "Не удалось загрузить страницу",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Guided View (panel by panel)
+// -------------------------------------------------------------------------------------------
+
+@Composable
+private fun GuidedReaderContent(
+    viewModel: ReaderViewModel,
+    loadedPrimary: LoadedPageBitmap?,
+    panels: List<ComicPanel>,
+    activePanelIndex: Int,
+    currentPage: Int,
+    readingDirection: ReadingDirection,
+    topColor: Color,
+    bottomColor: Color,
+    isPageLoading: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(
+        modifier = modifier.background(Brush.verticalGradient(listOf(topColor, bottomColor))),
+    ) {
+        val density = LocalDensity.current
+        val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val safe = WindowInsets.safeDrawing.asPaddingValues()
+        val layoutDirection = LocalLayoutDirection.current
+        val padPx = with(density) { 14.dp.toPx() }
+        val safeLeft = with(density) { safe.calculateLeftPadding(layoutDirection).toPx() }
+        val safeRight = with(density) { safe.calculateRightPadding(layoutDirection).toPx() }
+        val safeTop = with(density) { safe.calculateTopPadding().toPx() }
+        val safeBottom = with(density) { safe.calculateBottomPadding().toPx() }
+        val availW = (viewportW - safeLeft - safeRight - padPx * 2f).coerceAtLeast(1f)
+        val availH = (viewportH - safeTop - safeBottom - padPx * 2f).coerceAtLeast(1f)
+        val availLeft = safeLeft + padPx
+        val availTop = safeTop + padPx
+
+        val bitmap = loadedPrimary
+            ?.takeIf { it.pageIndex == currentPage && it.bitmap.isUsablePageBitmap() }
+            ?.bitmap
+        val panel = panels.getOrNull(activePanelIndex.coerceIn(0, (panels.size - 1).coerceAtLeast(0)))
+        val hasContent = bitmap != null && panel != null && panels.isNotEmpty()
+
+        val latestReadingDirection by rememberUpdatedState(readingDirection)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val fractionX = offset.x / size.width.toFloat().coerceAtLeast(1f)
+                        val isRtl = latestReadingDirection == ReadingDirection.RTL
+                        when {
+                            fractionX < 0.35f -> if (isRtl) viewModel.stepForward() else viewModel.stepBackward()
+                            fractionX > 0.65f -> if (isRtl) viewModel.stepBackward() else viewModel.stepForward()
+                            else -> viewModel.toggleHud()
+                        }
+                    }
+                },
+        ) {
+            if (hasContent) {
+                val srcLeft = (panel!!.normLeft * bitmap!!.width).roundToInt().coerceIn(0, bitmap.width - 1)
+                val srcTop = (panel.normTop * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+                val srcW = (panel.width * bitmap.width).roundToInt().coerceIn(1, bitmap.width - srcLeft)
+                val srcH = (panel.height * bitmap.height).roundToInt().coerceIn(1, bitmap.height - srcTop)
+                val fit = min(availW / srcW.toFloat(), availH / srcH.toFloat())
+                val dstW = srcW * fit
+                val dstH = srcH * fit
+                val dstLeft = availLeft + (availW - dstW) / 2f
+                val dstTop = availTop + (availH - dstH) / 2f
+                val panelDesc = "Страница ${currentPage + 1}, панель ${activePanelIndex + 1} из ${panels.size}"
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .semantics { contentDescription = panelDesc },
+                ) {
+                    drawImage(
+                        image = bitmap.asImageBitmap(),
+                        srcOffset = IntOffset(srcLeft, srcTop),
+                        srcSize = IntSize(srcW, srcH),
+                        dstOffset = IntOffset(dstLeft.roundToInt(), dstTop.roundToInt()),
+                        dstSize = IntSize(
+                            dstW.roundToInt().coerceAtLeast(1),
+                            dstH.roundToInt().coerceAtLeast(1),
+                        ),
+                        filterQuality = FilterQuality.High,
+                    )
+                }
+            } else if (isPageLoading) {
+                ContainedLoadingIndicator(modifier = Modifier.align(Alignment.Center))
+            } else {
+                Text(
+                    text = "Не удалось загрузить страницу",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Chapters sheet & local metadata dialog
+// -------------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChaptersSheet(
+    chapters: List<ChapterEntity>,
+    activeChapter: ChapterEntity?,
+    currentPage: Int,
+    totalPages: Int,
+    scanning: Boolean,
+    onDismiss: () -> Unit,
+    onRescan: () -> Unit,
+    onToggleChapterStart: () -> Unit,
+    onSelectChapter: (ChapterEntity) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val activeListIndex = chapters.indexOfFirst { it.id == activeChapter?.id }.coerceAtLeast(0)
+    val chapterListState = rememberLazyListState(initialFirstVisibleItemIndex = activeListIndex)
+    val isCurrentPageChapterStart = currentPage > 0 && chapters.any { it.startPage == currentPage }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = Spacing.l)
+                .padding(bottom = Spacing.l),
+            verticalArrangement = Arrangement.spacedBy(Spacing.m),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Главы", style = MaterialTheme.typography.titleLargeEmphasized)
+                    Text(
+                        text = "${chapters.size} глав • $totalPages стр.",
+                        style = monoSmallStyle(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onRescan,
+                    enabled = !scanning,
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = Spacing.m, vertical = Spacing.xs),
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(Spacing.xs))
+                    Text("Найти заново", style = MaterialTheme.typography.labelMediumEmphasized)
+                }
+            }
+
+            if (currentPage > 0) {
+                OutlinedButton(
+                    onClick = onToggleChapterStart,
+                    modifier = Modifier.fillMaxWidth(),
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Icon(
+                        imageVector = if (isCurrentPageChapterStart) Icons.Rounded.BookmarkRemove else Icons.Rounded.BookmarkAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(Spacing.s))
+                    Text(
+                        text = if (isCurrentPageChapterStart) {
+                            "Убрать начало главы на стр. ${currentPage + 1}"
+                        } else {
+                            "Сделать стр. ${currentPage + 1} началом главы"
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            if (chapters.isEmpty()) {
+                Text(
+                    text = "Главы пока не найдены. Нажмите «Найти заново» или разметьте начало главы вручную на нужной странице.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    state = chapterListState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = Spacing.l)
-                        .padding(bottom = Spacing.l),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.m),
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Chapters",
-                                style = MaterialTheme.typography.titleLargeEmphasized,
-                            )
-                            Text(
-                                text = "${chapters.size} chapters • $totalPages pages",
-                                style = monoSmallStyle(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    items(items = chapters, key = { chapter -> "${chapter.id}_${chapter.startPage}" }) { chapter ->
+                        val isSelected = chapter.id == activeChapter?.id
+                        val containerColor = if (isSelected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
                         }
-                        FilledTonalButton(
-                            onClick = {
-                                showChaptersSheet = false
-                                viewModel.scanChapters()
-                            },
-                            enabled = chapterScanProgress == null,
-                            shapes = ButtonDefaults.shapes(),
-                            contentPadding = PaddingValues(horizontal = Spacing.m, vertical = Spacing.xs),
+                        val titleColor = if (isSelected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                        val subColor = if (isSelected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = containerColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable { onSelectChapter(chapter) },
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(Spacing.xs))
-                            Text("Rescan", style = MaterialTheme.typography.labelMediumEmphasized)
-                        }
-                    }
-
-                    if (currentPage > 0) {
-                        OutlinedButton(
-                            onClick = { viewModel.toggleChapterStartAtCurrentPage() },
-                            modifier = Modifier.fillMaxWidth(),
-                            shapes = ButtonDefaults.shapes(),
-                        ) {
-                            Icon(
-                                imageVector = if (isCurrentPageChapterStart) {
-                                    Icons.Rounded.BookmarkRemove
-                                } else {
-                                    Icons.Rounded.BookmarkAdd
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(Spacing.s))
-                            Text(
-                                text = if (isCurrentPageChapterStart) {
-                                    "Remove chapter break at page ${currentPage + 1}"
-                                } else {
-                                    "Mark page ${currentPage + 1} as chapter start"
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    LazyColumn(
-                        state = chapterListState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 380.dp),
-                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                    ) {
-                        items(
-                            items = chapters,
-                            key = { chapter -> "${chapter.id}_${chapter.startPage}" },
-                        ) { chapter ->
-                            val isSelected = chapter.id == activeChapter?.id
-                            val containerColor = if (isSelected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            }
-                            val titleColor = if (isSelected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                            val subColor = if (isSelected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = containerColor,
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .clickable {
-                                        viewModel.jumpToPage(chapter.startPage)
-                                        showChaptersSheet = false
-                                    },
+                                    .padding(horizontal = Spacing.m, vertical = Spacing.s),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.m),
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = Spacing.m, vertical = Spacing.s),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(Spacing.m),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = chapter.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = titleColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val rangeText = "Pages ${chapter.startPage + 1}–${chapter.endPage + 1} • ${chapter.pageCount}p"
-                                        Text(
-                                            text = if (isSelected) {
-                                                val rel = (currentPage - chapter.startPage + 1).coerceIn(1, chapter.pageCount)
-                                                "$rangeText • Reading $rel/${chapter.pageCount}"
-                                            } else {
-                                                rangeText
-                                            },
-                                            style = monoSmallStyle(),
-                                            color = subColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Current chapter",
-                                            tint = titleColor,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = chapter.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = titleColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val rangeText = "Стр. ${chapter.startPage + 1}–${chapter.endPage + 1} • ${chapter.pageCount} стр."
+                                    Text(
+                                        text = if (isSelected) {
+                                            val rel = (currentPage - chapter.startPage + 1).coerceIn(1, chapter.pageCount)
+                                            "$rangeText • читается $rel/${chapter.pageCount}"
+                                        } else {
+                                            rangeText
+                                        },
+                                        style = monoSmallStyle(),
+                                        color = subColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Текущая глава",
+                                        tint = titleColor,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(Spacing.xs))
                 }
             }
         }
     }
 }
 
+@Composable
+private fun ComicInfoDialog(metadata: ComicMetadata, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) { Text("Закрыть") }
+        },
+        title = { Text("О комиксе") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(Spacing.s),
+            ) {
+                Text(
+                    text = "Данные из ComicInfo.xml внутри архива. Работает офлайн.",
+                    style = monoSmallStyle(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (metadata.series.isNotBlank() || metadata.number.isNotBlank()) {
+                    InfoRow("Серия", listOf(metadata.series, metadata.number).filter { it.isNotBlank() }.joinToString(" №"))
+                }
+                if (metadata.title.isNotBlank()) InfoRow("Название", metadata.title)
+                if (metadata.authorsLabel.isNotBlank()) InfoRow("Авторы", metadata.authorsLabel)
+                if (metadata.publisher.isNotBlank()) {
+                    InfoRow("Издатель", listOf(metadata.publisher, metadata.year).filter { it.isNotBlank() }.joinToString(", "))
+                }
+                if (metadata.genre.isNotBlank()) InfoRow("Жанр", metadata.genre)
+                if (metadata.characters.isNotEmpty()) InfoRow("Персонажи", metadata.characters.joinToString(" • "))
+                if (metadata.summary.isNotBlank()) InfoRow("Описание", metadata.summary)
+                if (metadata.notes.isNotBlank()) InfoRow("Заметки", metadata.notes)
+            }
+        },
+    )
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMediumEmphasized,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(text = value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 private data class PagedPageLayout(
     val pageIndex: Int,
     val bitmap: Bitmap,
+    val crop: PageCropRect,
     val left: Float,
     val top: Float,
     val width: Float,
     val height: Float,
 )
 
-private data class ReaderOverlayViewport(
-    val left: Float,
-    val width: Float,
-)
+private val FULL_CROP = PageCropRect(0f, 0f, 1f, 1f)
 
 private fun Bitmap.isUsablePageBitmap(): Boolean {
     return !isRecycled && width > 0 && height > 0

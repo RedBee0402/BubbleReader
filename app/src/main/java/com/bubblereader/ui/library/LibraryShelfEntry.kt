@@ -42,5 +42,8 @@ sealed class LibraryShelfEntry {
                 val last = issues.lastOrNull()?.parsed?.issueLabel ?: return first
                 return if (first == last) first else "$first – $last"
             }
+
+        val missingIssues: List<String>
+            get() = ComicRunGrouper.findMissingIssueLabels(issues)
     }
 }

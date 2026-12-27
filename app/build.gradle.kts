@@ -23,8 +23,8 @@ android {
         applicationId = "com.bubblereader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "2.5.0-fold8"
+        versionCode = 8
+        versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -127,13 +127,7 @@ dependencies {
     implementation("com.github.junrar:junrar:7.5.5")
     implementation("me.zhanghai.android.libarchive:library:1.1.6")
 
-    // LiteRT (formerly TensorFlow Lite). 1.4.2+ ships 16 KB page-size aligned
-    // native libraries, required for AI bubble detection on Android 16/17 flagships.
-    implementation("com.google.ai.edge.litert:litert:1.4.2")
-    implementation("com.google.ai.edge.litert:litert-gpu:1.4.2")
-    implementation("com.google.ai.edge.litert:litert-gpu-api:1.4.2")
-
-    // On-device OCR for omnibus chapter boundary detection
+    // On-device OCR for chapter boundary detection (no online services are used).
     implementation("com.google.mlkit:text-recognition:16.0.1")
 
     // Local JVM unit tests

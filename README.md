@@ -1,197 +1,190 @@
 <div align="center">
 
-# BubbleReader
+# Панель (PanelReader)
 
-**An on-device AI comic, manga, and webtoon reader for Android with automatic speech-bubble detection, smart reading-order sorting, and pop-out bubble zoom.**
+**Локальная читалка комиксов, манги и вебтунов для Android: CBZ, CBR и PDF, режим по панелям, вертикальная лента, статистика чтения, резервные копии, OPDS/Komga и оптимизация под Galaxy Z Fold 8.**
 
-[![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
+[![Platform](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
+[![Target](https://img.shields.io/badge/target%20%2F%20compile-API%2036-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203%20Expressive-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![LiteRT](https://img.shields.io/badge/LiteRT-On--Device%20AI-FF6F00?style=flat-square&logo=tensorflow&logoColor=white)](https://ai.google.dev/edge/litert)
+[![Offline](https://img.shields.io/badge/Privacy-offline%20first-2E7D32?style=flat-square)](#приватность-и-офлайн-работа)
 [![Release](https://img.shields.io/github/v/release/RedBee0402/BubbleReader?style=flat-square&color=blue)](https://github.com/RedBee0402/BubbleReader/releases)
-[![Galaxy Z Fold 8](https://img.shields.io/badge/Galaxy%20Z%20Fold%208-Edition-6C5CE7?style=flat-square&logo=samsung&logoColor=white)](#galaxy-z-fold-8-edition)
+[![Galaxy Z Fold 8](https://img.shields.io/badge/Galaxy%20Z%20Fold%208-Edition-6C5CE7?style=flat-square&logo=samsung&logoColor=white)](#galaxy-z-fold-8)
+
+> **Версия 3.0.0** — переосмысление форка [BubbleReader](https://github.com/Pyrus01/BubbleReader) в духе локальных читалок вроде Apex Comics: русский интерфейс, библиотека с сериями и избранным, Guided View, вертикальный режим, статистика, бэкапы, импорт папок и OPDS/Komga. Функция «всплывающих пузырей» и ML-модель полностью убраны.
+>
+> **[Скачать APK](https://github.com/RedBee0402/BubbleReader/releases/latest/download/PanelReader-3.0.0.apk)**
 
 </div>
 
-> **Galaxy Z Fold 8 Edition (v2.5.0-fold8)** — a community fork of [Pyrus01/BubbleReader](https://github.com/Pyrus01/BubbleReader), rebuilt for the 5.5" 10:16 cover screen and the 7.6" 4:3 inner display of the Galaxy Z Fold 8, with 16 KB page-size compatibility for Android 16/17 devices.
->
-> **[Download the signed APK](https://github.com/RedBee0402/BubbleReader/releases/latest/download/BubbleReader-2.5.0-fold8.apk)**
+---
+
+## Возможности
+
+### Библиотека
+
+- **Форматы:** CBZ (ZIP), CBR (RAR4/RAR5 через libarchive + junrar), PDF.
+- **Серии и выпуски:** автоматическая группировка по названию серии и номеру выпуска, разворачиваемые стеки, диапазон выпусков, **поиск пропущенных номеров** (например, «Пропуски: #3, #5»).
+- **Разделы:** Все, Читаю, Избранное, Прочитано, Западные, Манга. Избранное отмечается звёздочкой прямо на карточке.
+- **Поиск по библиотеке** по названию и формату.
+- **«Продолжить чтение»:** герой-карточка с обложкой, прогрессом и кнопкой запуска.
+- **Прогресс и статусы:** проценты и полосы прогресса, «В очереди», «Сканирование», «Ошибка», «Прочитано».
+- **Две панели на широком экране:** полка слева, детали выпуска справа; на Fold 8 в ландшафте split проходит ровно по сгибу. На невысоком экране карточка выпуска становится компактной.
+- **Массовые действия:** отметить выпуск/серию прочитанными или непрочитанными, пересканировать, удалить.
+
+### Чтение
+
+- **Постраничный режим (горизонтальный):** листание влево/вправо, направление LTR (западные комиксы) или RTL (манга).
+- **Двухстраничный разворот:** автоматически на широком ландшафтном экране (внутренний экран Fold 8), с переключателем в HUD. Западные комиксы — первая страница слева, манга — справа; нечётная последняя страница показывается одна по центру.
+- **Вертикальный режим:** непрерывная прокрутка целых страниц с ленивой загрузкой и кнопками/клавишами прокрутки.
+- **Вебтун:** непрерывная вертикальная лента с региональной нарезкой, щипковым масштабом, двойным тапом, боковыми полями 0–24 % и промежутками между страницами.
+- **Guided View (по панелям):** панели определяются на устройстве (`ComicPanelDetector`), без интернета и ML-модели. Каждая панель показывается крупно с учётом порядка чтения LTR/RTL; тапы, кнопки громкости и клавиши двигают по панелям, затем на следующую страницу. Назад с последней панели возвращает на последнюю панель предыдущей страницы.
+- **Обрезка полей сканирования:** консервативное автоопределение однотонных белых/чёрных полей; переключатель «Поля» в HUD.
+- **Главы:** определение по `ComicInfo.xml`, по папкам/именам файлов и (для толстых томов) по OCR на устройстве; ручная разметка начала главы, список глав, навигация внутри главы и по всей книге.
+- **«О комиксе» (локальный X-Ray):** серия, номер, авторы, издатель, жанр, персонажи, описание и заметки из `ComicInfo.xml` внутри архива. Кнопка появляется, только если метаданные найдены.
+- **HUD:** верхняя панель с названием, главами/страницами/режимом и переключателем направления; нижняя — режимы чтения, Guided View, разворот, поля, главы, слайдер страниц и настройки вебтуна.
+- **Управление:** тапы по зонам, кнопки громкости, стрелки/PageUp/PageDown/Пробел на внешней клавиатуре, Escape для скрытия HUD.
+
+### Статистика и резервные копии
+
+- **Статистика чтения** считается локально по перелистываниям: всего страниц, дней с чтением, текущая и лучшая серия дней, страниц сегодня, активность за 12 недель, любимые серии и выпуски.
+- **Резервная копия в JSON** через системный выбор файла: метаданные библиотеки, прогресс, избранное, режимы, главы и события чтения. При восстановлении записи сопоставляются по пути к файлу; отсутствующие на устройстве файлы пропускаются с итоговым отчётом.
+
+### Импорт и каталоги
+
+- **Файлы:** выбор нескольких CBZ/CBR/PDF через системный пикер.
+- **Папка:** рекурсивный импорт папки через SAF, включая папки Google Drive, OneDrive и Dropbox, подключённые в системе.
+- **OPDS / Komga:** встроенный браузер OPDS 1.2 (подходит для Komga по адресу вида `http://IP:25600/opds/v1.2` и других OPDS-серверов): логин/пароль (Basic auth), навигация по подкаталогам, загрузка CBZ/CBR/PDF и добавление в библиотеку для офлайн-чтения.
+- **Очередь импорта:** файлы копируются в приватную память приложения, обложка извлекается сразу, сканирование архивов идёт в фоне через WorkManager.
+
+### Galaxy Z Fold 8
+
+Устройство: внешний экран 5,5″ 10:16 (≈454 × 717 dp), внутренний 7,6″ 4:3 (≈932 × 704 dp в ландшафте и 704 × 932 dp в портрете).
+
+| Состояние | Библиотека | Постраничное чтение | Вебтун |
+| :--- | :--- | :--- | :--- |
+| Внешний экран | 2 колонки, компактные карточки | Одна страница, HUD по центру | Полоса во всю ширину, пользовательские поля |
+| Внутренний портрет | 3 колонки | Одна страница | Полоса ограничена 680 dp |
+| Внутренний ландшафт | Две панели 50/50 по сгибу, по 2 колонки | Автоматический разворот через сгиб | Полоса 680 dp, адаптивные поля |
+
+- **HUD уходит в правую половину** на широком ландшафте, оставляя область сгиба свободной.
+- **Плавное складывание/раскладывание:** `MainActivity` обрабатывает `orientation|screenSize|screenLayout|smallestScreenSize` без пересоздания; позиция, масштаб вебтуна и диалоги сохраняются.
+- **16 KB page size:** libarchive обновлён до 1.1.6, все входящие в APK 64-битные `.so` (ML Kit OCR, libarchive, graphics-path) выровнены на 16 KB; TFLite/LiteRT из проекта удалены вместе с моделью.
 
 ---
 
-## Galaxy Z Fold 8 Edition
+## Чего нет в версии 3.0.0
 
-The Z Fold 8 is a "passport-style" foldable: a compact 454 × 717 dp cover display and an inner 932 × 704 dp (landscape) / 704 × 932 dp (portrait) 4:3 canvas joined by a central hinge. This fork adapts every screen to the *app window*, not just the device, so it also behaves well in split-screen, pop-up view and desktop mode.
+Осознанно не включено, чтобы приложение оставалось **полностью офлайн** и не требовало аккаунтов и внешних сервисов:
 
-| Fold 8 state | Window class | Library | Paged reader | Webtoon reader |
-| :--- | :--- | :--- | :--- | :--- |
-| **Cover display** (folded) | Compact, 454 dp wide | Single pane, 2-column shelf, compact cards | Single page, centered HUD | Edge-to-edge strip, user padding honoured |
-| **Inner portrait** | Medium, 704 dp wide | Single pane, 3-column shelf | Single page | Strip capped at 680 dp for comfortable line length |
-| **Inner landscape** | Expanded, 932 × 704 dp | **Hinge-aligned two-pane**: shelf on the left half, detail on the right half | **Auto two-page spread** across the fold, with a gutter over the crease | Strip capped at 680 dp, wider adaptive margins |
+- онлайн-энциклопедия персонажей (X-Ray из внешних баз) и лента новинок Marvel/DC/Image — вместо этого локальный блок «О комиксе» из `ComicInfo.xml`;
+- трекеры AniList / MyAnimeList и любая синхронизация с онлайн-аккаунтами;
+- трансляция на Chromecast / Android TV;
+- автоматическая облачная резервная копия (есть ручной экспорт/импорт JSON);
+- «всплывающие пузыри» и управление TFLite-моделями — удалены по требованию;
+- блокировка ориентации в ридере — на Android 16+ ограничения ориентации игнорируются системой на больших экранах, поэтому режимы адаптируются к окну.
 
-### What was added for the Fold 8
-
-- **Automatic two-page spread in paged mode.** On a wide landscape window the reader pairs pages `1–2`, `3–4`, … across the hinge. Western comics place the first page on the left; manga (RTL) places the first page on the right. The final odd page stays centered as a single page. The setting can be switched off right from the reader HUD (*Two-page spread*). On the cover display or in inner portrait it automatically falls back to single-page reading, and it returns to the spread when you unfold again.
-- **Spread-aware bubble zoom and navigation.** Bubble stepping, tap zones, chapter/page jumps and the pop-out zoom all understand both pages of a spread. The magnified bubble stays on its own half of the screen and is kept clear of the hinge instead of covering both pages. The bubble count in the HUD reflects the whole spread.
-- **Hinge-friendly reader HUD.** On wide landscape windows the top and bottom HUD surfaces move to the end half of the screen (with a narrower width) so the crease and reading area in the other half stay unobstructed. On phone-width windows they remain centered as before.
-- **Two-pane library split along the hinge.** At 840 dp+ in landscape (and on 1100 dp+ large tablets) the library uses a true 50/50 split, so the left shelf and right detail pane sit on different halves of the Fold 8. Column count is derived from the actual pane width (2 columns on each half of the Fold 8, 3–4 on larger tablets), and the *Continue reading* hero remains visible until you explicitly select an issue.
-- **Compact detail pane for short landscape windows.** Instead of a full-width poster pushing actions below the fold, the 704 dp-tall inner landscape screen gets a compact cover + title + primary Read button header, with all secondary actions still reachable underneath.
-- **Webtoon strip width cap + state survival.** The vertical strip is capped at a comfortable 680 dp on wide displays (while keeping the user's 8–24 % side padding on phones), and zoom/pan/list state now survive folding and unfolding.
-- **Seamless fold/unfold continuity.** `MainActivity` handles orientation, screen-size, screen-layout and smallest-screen-size changes without recreation, preserving the reader position, zoom and dialogs while the window animates between screens.
-- **16 KB page-size compatibility.** The bundled TensorFlow Lite 2.16.1 and libarchive 1.1.4 native libraries are only 4 KB aligned and cannot load on 16 KB-page Android 16/17 devices. This fork migrates CPU and GPU inference to **LiteRT 1.4.2** (`com.google.ai.edge.litert:litert`, `litert-gpu`, `litert-gpu-api`), drops the unused TFLite support artifact, and upgrades **libarchive to 1.1.6** for CBR/RAR extraction. All arm64 native libraries in the release APK are verified 16 KB aligned.
-- **Android 16 / API 36 target.** `compileSdk` and `targetSdk` are updated to 36 (edge-to-edge, predictive-back and large-screen resizability compliant) while keeping Android 8.0 (API 26) as the minimum.
-- **Unit-tested layout policy.** `FoldLayoutPolicy` centralises the breakpoint, column, strip-width and spread-pairing decisions, with JVM unit tests covering the Fold 8 cover, inner-portrait and inner-landscape dimensions plus half-viewport bubble-zoom bounds.
+Сетевые запросы выполняются **только** при явном открытии OPDS/Komga-каталога или скачивании выбранного выпуска с указанного вами сервера.
 
 ---
 
-## Overview
+## Приватность и офлайн-работа
 
-Reading dense comics and manga on a phone usually means constantly pinching, zooming, and panning across tiny speech bubbles. **BubbleReader** solves this completely on-device:
-
-1. **Detects speech bubbles** on every page using a bundled YOLO-based TensorFlow Lite model (with automatic GPU acceleration and CPU/XNNPACK fallback).
-2. **Segments comic panels** and computes the natural **reading order** for both Western comics (LTR) and Manga (RTL).
-3. **Pops out each speech bubble** into a crisp, zoomed cutout overlay—step through dialogue effortlessly with taps or your phone's **volume buttons**.
-
-Everything runs **100% locally on your device**—no cloud uploads, no accounts, no tracking.
+- Нет аккаунтов, рекламы, аналитики и трекинга.
+- Библиотека, обложки, главы, прогресс и статистика хранятся в приватной памяти приложения (Room, файлы `files/comics`, `files/covers`).
+- Основные функции — импорт, чтение, Guided View, OCR глав, статистика, бэкап — работают без сети.
+- Для сборки и работы не используется TensorFlow Lite: распознавание панелей и обрезка полей — классическое компьютерное зрение на устройстве.
 
 ---
 
-## Features
+## Технологии
 
-- **On-Device Speech Bubble Detection**
-  - Bundled `bubble_detector.tflite` YOLO model with letterbox preprocessing, NMS filtering, automatic GPU delegate detection, and multi-threaded CPU/XNNPACK fallback.
-  - Classical connected-component computer-vision fallback (`ClassicalBubbleDetector`) if a TFLite model is unavailable.
-  - Built-in **Model Manager** dialog to inspect or swap custom `.tflite` models at runtime.
-- **Intelligent Panel & Reading-Order Pipeline**
-  - Recursive XY-cut, dark-gutter, and island panel segmentation (`ComicPanelDetector`).
-  - Dialogue-cluster and tier-based bubble ordering (`BubbleSorter`) supporting **Left-to-Right (LTR)** and **Right-to-Left (RTL)** reading directions—switch directions mid-comic and re-sort instantly.
-- **Pop-Out Bubble Zoom Overlay**
-  - Extracts tight speech-bubble cutouts (`BubbleCutoutExtractor`) and presents them in a smooth, spring-animated floating overlay (`BubbleZoomOverlay`).
-  - Navigate bubble-by-bubble with screen taps or **hardware volume keys** (`VolumeKeyController`).
-- **Dual Reading Modes**
-  - **Page-by-Page Mode**: Classic paginated reading with adaptive ambient edge colors sampled from each page (`PageEdgeColorExtractor`), plus automatic hinge-aware two-page spreads on wide landscape foldables.
-  - **Webtoon Mode**: Continuous vertical strip scrolling (`WebtoonReaderView` + `WebtoonStripPlanner`) with region-based slice decoding, pinch-to-zoom, double-tap zoom, and bubble beat stepping.
-- **Multi-Format Support & Smart Library**
-  - Opens **CBZ** (ZIP), **CBR** (RAR4/RAR5 via native `libarchive` with `junrar` & ZIP fallback), and **PDF** (`PdfRenderer`) with natural page sorting.
-  - Batch import single comics or entire folders via Android's Storage Access Framework.
-  - Automatically groups multi-issue series into clean runs (`ComicRunGrouper`), tracks reading progress, and indexes pages asynchronously in the background via WorkManager.
-- **Material 3 Expressive Design**
-  - Built with Jetpack Compose and Material 3 Expressive (`MaterialExpressiveTheme`, `MotionScheme.expressive()`, `LargeFlexibleTopAppBar`, `HorizontalFloatingToolbar`, `LinearWavyProgressIndicator`).
-  - Dynamic Material You theming on Android 12+ and custom variable typography (`Bricolage Grotesque`, `Google Sans Flex`, `Google Sans Code`).
-
----
-
-## How the Detection & Reading Pipeline Works
-
-```mermaid
-flowchart LR
-    A["Comic File<br/>CBZ / CBR / PDF"] --> B["ComicPageSource<br/>Decode & Cache"]
-    B --> C["TfliteBubbleDetector<br/>YOLO TFLite (GPU / CPU)"]
-    B --> D["ComicPanelDetector<br/>XY-Cut & Island Segmentation"]
-    C --> E["YoloOutputParser<br/>NMS & Box Unletterboxing"]
-    E --> F["BubbleSorter<br/>Panel Tree + LTR / RTL Order"]
-    D --> F
-    F --> G["Room DB<br/>Indexed Bubbles per Page"]
-    G --> H["BubbleCutoutExtractor<br/>& BubbleZoomOverlay"]
-```
-
----
-
-## Project Structure
-
-```text
-app/src/main/
-├── assets/
-│   └── bubble_detector.tflite          # Bundled YOLO speech-bubble detection model
-├── res/
-│   ├── drawable/                       # Adaptive launcher icon layers & gradients
-│   ├── font/                           # Bricolage Grotesque, Google Sans Flex & Code
-│   ├── mipmap-anydpi-v26/              # Adaptive icon definitions
-│   └── values/                         # App strings & theme
-└── java/com/bubblereader/
-    ├── BubbleReaderApplication.kt      # App container, Room DB, WorkManager resume
-    ├── MainActivity.kt                 # Edge-to-edge host & volume key dispatch
-    ├── VolumeKeyController.kt          # Hardware volume-button navigation hook
-    ├── comic/                          # CBZ, CBR (libarchive/junrar), PDF page sources
-    ├── data/
-    │   ├── db/                         # Room v4 entities, DAOs, converters, database
-    │   ├── model/                      # ProcessingStatus, ReadingDirection, ReadingMode
-    │   └── repository/                 # ComicRepository & ModelRepository
-    ├── detection/                      # TFLite & classical detectors, YOLO parser, panel & bubble sorters
-    ├── worker/                         # ComicImportManager, BubbleIndexWorker, queue planner
-    └── ui/
-        ├── FoldLayoutPolicy.kt         # Window-class, grid, strip-width & spread-pairing rules (unit tested)
-        ├── library/                    # LibraryScreen, hinged two-pane shelf, ComicRunGrouper, dialogs
-        ├── navigation/                 # Compose NavHost & routes
-        ├── reader/                     # ReaderScreen, two-page spread, WebtoonReaderView, BubbleZoomOverlay, cache
-        └── theme/                      # Material 3 Expressive theme, typography, spacing
-```
-
----
-
-## Tech Stack
-
-| Layer | Technologies |
+| Слой | Технологии |
 | :--- | :--- |
-| **Language & Build** | Kotlin 2.0.21, Gradle 8.9 (KTS), KSP, Android SDK 36 (compile/target 36, minSdk 26) |
-| **UI & Design** | Jetpack Compose (`1.11.0-beta02`), Material 3 Expressive (`1.5.0-alpha18`), Navigation Compose, Coil |
-| **On-Device ML** | LiteRT (`1.4.2`: `litert`, `litert-gpu`, `litert-gpu-api`), 16 KB page-size aligned native libraries |
-| **Persistence & Background** | Room (`2.6.1`), WorkManager (`2.10.0`), Kotlin Coroutines & Flow |
-| **Archive & Document Parsing** | `me.zhanghai.android.libarchive` (`1.1.6`, 16 KB aligned), `junrar`, `java.util.zip`, Android `PdfRenderer` |
+| Язык и сборка | Kotlin 2.0.21, Gradle 8.9 (KTS), AGP 8.7.3, KSP, compileSdk/targetSdk 36, minSdk 26 |
+| UI | Jetpack Compose 1.11.0-beta02, Material 3 Expressive 1.5.0-alpha18, Navigation Compose, Coil 2.7 |
+| Хранение | Room 2.6.1 (схема v6: комиксы, главы, события чтения; таблица bubbles оставлена для миграции), WorkManager 2.10 |
+| Архивы | `me.zhanghai.android.libarchive` 1.1.6, junrar 7.5.5, `java.util.zip`, `PdfRenderer` |
+| OCR и панели | ML Kit Text Recognition 16.0.1 (офлайн-модель), собственные `ComicPanelDetector`, `PageBorderTrimmer`, `ChapterDetector` |
+| Каталоги | собственный OPDS/Atom-клиент на `HttpURLConnection` + DOM, Basic auth |
+| Бэкап | JSON (`org.json`), Storage Access Framework |
 
 ---
 
-## Getting Started
+## Сборка
 
-### Install the APK
-Download the latest signed Fold 8 Edition APK from the [**GitHub Releases**](https://github.com/RedBee0402/BubbleReader/releases) page and sideload it onto any Android 8.0+ device:
-
-```text
-https://github.com/RedBee0402/BubbleReader/releases/latest/download/BubbleReader-2.5.0-fold8.apk
-```
-
-> The fork APK is signed with its own release key, so Android will ask you to uninstall an upstream `com.bubblereader` build (signed with a different key) before installing this one. Your comics are stored as file references and will need to be re-imported after a signature change.
-
-### Build from Source
-
-**Prerequisites:**
+**Требования:**
 - JDK 17
-- Android SDK with Platform 36 (compile/target SDK 36) and Build Tools 35.0.0+
-- On Windows, keep the checkout in an ASCII-only path (for example `C:\src\BubbleReader`); Android Gradle Plugin rejects project paths containing non-ASCII characters by default.
+- Android SDK Platform 36, Build Tools 35.0.0+
+- На Windows путь к проекту должен содержать только ASCII-символы (например, `C:\src\PanelReader`): Android Gradle Plugin не принимает не-ASCII пути по умолчанию.
 
 ```bash
 git clone https://github.com/RedBee0402/BubbleReader.git
 cd BubbleReader
 
-# Build a debug APK and run the JVM unit tests
+# Debug APK + JVM-тесты
 ./gradlew assembleDebug testDebugUnitTest
-```
 
-The debug APK will be generated at `app/build/outputs/apk/debug/app-debug.apk`.
-
-### Building a Signed Release APK
-
-Create a gitignored `keystore.properties` file in the project root:
-
-```properties
-storeFile=/path/to/your-release.jks
-storePassword=your_store_password
-keyAlias=your_key_alias
-keyPassword=your_key_password
-```
-
-Then run:
-
-```bash
+# Подписанный release APK (нужен gitignored keystore.properties)
 ./gradlew assembleRelease
 ```
 
-The signed release APK will be generated at `app/build/outputs/apk/release/app-release.apk`.
+`keystore.properties` в корне проекта:
+
+```properties
+storeFile=C:/path/to/your-release.jks
+storePassword=...
+keyAlias=...
+keyPassword=...
+```
+
+Результаты: `app/build/outputs/apk/debug/app-debug.apk` и `app/build/outputs/apk/release/app-release.apk`.
+
+### Тесты
+
+JVM-тесты (`app/src/test/java`):
+- `FoldLayoutPolicyTest` — брейкпоинты и раскладка для внешнего/внутреннего экрана Fold 8;
+- `ReadingStatsCalculatorTest` — серии дней, активность, топ серий и выпусков;
+- `ComicRunGrouperMissingTest` — поиск пропущенных выпусков;
+- `OpdsClientTest` — разбор OPDS/Atom-фида, ссылки навигации, загрузки и следующей страницы.
 
 ---
 
-## Credits & License
+## Структура проекта
 
-Original project and maintenance: [@Pyrus01](https://github.com/Pyrus01) ([Pyrus01/BubbleReader](https://github.com/Pyrus01/BubbleReader)).
+```text
+app/src/main/
+├── java/com/bubblereader/
+│   ├── MainActivity.kt                  # Edge-to-edge, обработка складывания без пересоздания
+│   ├── comic/                           # CBZ / CBR / PDF источники страниц
+│   ├── data/
+│   │   ├── backup/BackupManager.kt      # экспорт/импорт JSON
+│   │   ├── db/                          # Room v6: комиксы, главы, события чтения, миграции
+│   │   ├── model/                       # ReadingMode (PAGED/VERTICAL/WEBTOON), ComicInfoParser
+│   │   ├── opds/OpdsClient.kt           # OPDS/Komga клиент
+│   │   ├── repository/ComicRepository.kt
+│   │   └── stats/ReadingStats.kt        # агрегация статистики
+│   ├── detection/                       # ComicPanelDetector, ChapterDetector (офлайн)
+│   ├── ui/
+│   │   ├── FoldLayoutPolicy.kt          # раскладка для Fold 8
+│   │   ├── library/                     # LibraryScreen, OpdsDialog, ReadingStatsDialog, импорт
+│   │   └── reader/                      # ReaderScreen, Guided View, VerticalReaderView, WebtoonReaderView, PageBorderTrimmer
+│   └── worker/                          # ComicImportManager, ComicScanWorker
+└── res/                                 # тема, шрифты, иконка, строки
+```
 
-Galaxy Z Fold 8 Edition fork maintained by [@RedBee0402](https://github.com/RedBee0402). The upstream repository does not include a license file, so no additional license is asserted by this fork; all original rights remain with their respective authors.
+---
+
+## История версий
+
+- **3.0.0** — русская локализация; удалены bubble-функция, TFLite-модель и зависимости; библиотека с поиском, избранным, разделами и пропусками; вертикальный режим; Guided View; обрезка полей; локальный «О комиксе»; статистика; JSON-бэкап; импорт папок и OPDS/Komga; оптимизация под Fold 8 сохранена.
+- **2.5.0-fold8** — двухстраничный разворот, две панели по сгибу, HUD у сгиба, 16 KB page size (LiteRT + libarchive).
+- **2.4.0** — исходная версия [Pyrus01/BubbleReader](https://github.com/Pyrus01/BubbleReader).
+
+---
+
+## Авторы и лицензия
+
+Оригинальный проект: [@Pyrus01](https://github.com/Pyrus01) — [Pyrus01/BubbleReader](https://github.com/Pyrus01/BubbleReader).
+
+Форк и версия 3.0.0: [@RedBee0402](https://github.com/RedBee0402). В апстриме нет файла лицензии, поэтому этот форк не добавляет собственной лицензии; права оригинальных авторов сохраняются.

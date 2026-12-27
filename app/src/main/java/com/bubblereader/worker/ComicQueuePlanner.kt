@@ -69,22 +69,22 @@ object ComicQueuePlanner {
     }
 
     fun formatEtaDuration(seconds: Int): String {
-        if (seconds <= 0) return "soon"
-        if (seconds < 60) return "~${seconds}s"
+        if (seconds <= 0) return "скоро"
+        if (seconds < 60) return "~${seconds} с"
         val minutes = seconds / 60
         val remSeconds = seconds % 60
-        return if (remSeconds != 0) "~${minutes}m ${remSeconds}s" else "~${minutes}m"
+        return if (remSeconds != 0) "~${minutes} мин ${remSeconds} с" else "~${minutes} мин"
     }
 
     fun formatBatchImportMessage(importedCount: Int, failedCount: Int): String? {
         if (importedCount <= 0) return null
         if (importedCount == 1 && failedCount == 0) {
-            return "Added to processing queue"
+            return "Добавлено в очередь обработки"
         }
         return if (failedCount == 0) {
-            "Queued $importedCount comics (processing 1 at a time)"
+            "В очередь добавлено комиксов: $importedCount"
         } else {
-            "Queued $importedCount comics ($failedCount failed)"
+            "В очередь добавлено: $importedCount, ошибок: $failedCount"
         }
     }
 }

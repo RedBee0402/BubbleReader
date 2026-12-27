@@ -9,8 +9,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ComicEntity::class, BubbleEntity::class, ChapterEntity::class],
-    version = 5,
+    entities = [ComicEntity::class, BubbleEntity::class, ChapterEntity::class, ReadingEventEntity::class],
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -21,6 +21,8 @@ abstract class BubbleReaderDatabase : RoomDatabase() {
     abstract fun bubbleDao(): BubbleDao
 
     abstract fun chapterDao(): ChapterDao
+
+    abstract fun readingEventDao(): ReadingEventDao
 
     companion object {
         @Volatile
@@ -66,6 +68,27 @@ abstract class BubbleReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE comics ADD COLUMN isFavorite INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `reading_events` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`comicId` INTEGER NOT NULL, " +
+                        "`pageIndex` INTEGER NOT NULL, " +
+                        "`timestamp` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`comicId`) REFERENCES `comics`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE" +
+                        ")"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_reading_events_comicId` ON `reading_events` (`comicId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_reading_events_timestamp` ON `reading_events` (`timestamp`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): BubbleReaderDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -73,7 +96,13 @@ abstract class BubbleReaderDatabase : RoomDatabase() {
                     BubbleReaderDatabase::class.java,
                     "bubble_reader.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .build()
                     .also { instance = it }
             }

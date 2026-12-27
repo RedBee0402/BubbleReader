@@ -9,15 +9,17 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.bubblereader.BubbleReaderApplication
 import com.bubblereader.comic.PageDimensions
-import com.bubblereader.data.db.BubbleEntity
 import com.bubblereader.data.db.ChapterEntity
 import com.bubblereader.data.db.ComicEntity
+import com.bubblereader.data.model.ComicInfoParser
+import com.bubblereader.data.model.ComicMetadata
 import com.bubblereader.data.model.ProcessingStatus
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
 import com.bubblereader.data.repository.ComicRepository
-import com.bubblereader.detection.BubbleSorter
 import com.bubblereader.detection.ChapterDetector
+import com.bubblereader.detection.ComicPanel
+import com.bubblereader.detection.ComicPanelDetector
 import com.bubblereader.ui.FoldLayoutPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,16 +53,10 @@ class ReaderViewModel(
 ) : AndroidViewModel(application) {
     private val app: BubbleReaderApplication = application as BubbleReaderApplication
     private val comicRepository: ComicRepository = app.comicRepository
+    private val prefs = app.getSharedPreferences(READER_PREFS, Context.MODE_PRIVATE)
 
     val comic: StateFlow<ComicEntity?> = comicRepository.observeComic(comicId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
-
-    val bubblesByPage: StateFlow<Map<Int, List<BubbleEntity>>> = comicRepository.observeBubblesForComic(comicId)
-        .map { bubbles ->
-            bubbles.groupBy { it.pageIndex }
-                .mapValues { (_, list) -> list.sortedBy { it.orderIndex } }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
     val chapters: StateFlow<List<ChapterEntity>> = comicRepository.observeChaptersForComic(comicId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -68,14 +64,19 @@ class ReaderViewModel(
     private val _chapterScanProgress = MutableStateFlow<ChapterScanProgress?>(null)
     val chapterScanProgress: StateFlow<ChapterScanProgress?> = _chapterScanProgress.asStateFlow()
 
+    private val _metadata = MutableStateFlow<ComicMetadata?>(null)
+    val metadata: StateFlow<ComicMetadata?> = _metadata.asStateFlow()
+
+    private val _metadataLoaded = MutableStateFlow(false)
+    val metadataLoaded: StateFlow<Boolean> = _metadataLoaded.asStateFlow()
+
     private val _currentPage = MutableStateFlow(0)
     val currentPage: StateFlow<Int> = _currentPage.asStateFlow()
 
-    private val _activeBubbleIndex = MutableStateFlow(ReaderNavigator.OVERVIEW_BUBBLE_INDEX)
-    val activeBubbleIndex: StateFlow<Int> = _activeBubbleIndex.asStateFlow()
-
     private val _readingMode = MutableStateFlow(ReadingMode.PAGED)
     val readingMode: StateFlow<ReadingMode> = _readingMode.asStateFlow()
+
+    private val _readingDirection = MutableStateFlow(ReadingDirection.LTR)
 
     private val _webtoonSidePaddingFraction = MutableStateFlow(0f)
     val webtoonSidePaddingFraction: StateFlow<Float> = _webtoonSidePaddingFraction.asStateFlow()
@@ -89,11 +90,26 @@ class ReaderViewModel(
     private val _webtoonJumpRequest = MutableStateFlow(WebtoonJumpRequest(0, 0))
     val webtoonJumpRequest: StateFlow<WebtoonJumpRequest> = _webtoonJumpRequest.asStateFlow()
 
-    private val _bubbleZoomEnabled = MutableStateFlow(true)
-    val bubbleZoomEnabled: StateFlow<Boolean> = _bubbleZoomEnabled.asStateFlow()
+    private val _verticalJumpRequest = MutableStateFlow(WebtoonJumpRequest(0, 0))
+    val verticalJumpRequest: StateFlow<WebtoonJumpRequest> = _verticalJumpRequest.asStateFlow()
 
-    private val _preferredMagnification = MutableStateFlow(DEFAULT_MAGNIFICATION)
-    val preferredMagnification: StateFlow<Float> = _preferredMagnification.asStateFlow()
+    private val _twoPageSpreadEnabled = MutableStateFlow(prefs.getBoolean(KEY_TWO_PAGE_SPREAD, true))
+    val twoPageSpreadEnabled: StateFlow<Boolean> = _twoPageSpreadEnabled.asStateFlow()
+
+    private val _spreadActive = MutableStateFlow(false)
+    val spreadActive: StateFlow<Boolean> = _spreadActive.asStateFlow()
+
+    private val _guidedViewEnabled = MutableStateFlow(prefs.getBoolean(KEY_GUIDED_VIEW, false))
+    val guidedViewEnabled: StateFlow<Boolean> = _guidedViewEnabled.asStateFlow()
+
+    private val _panels = MutableStateFlow<List<ComicPanel>>(emptyList())
+    val panels: StateFlow<List<ComicPanel>> = _panels.asStateFlow()
+
+    private val _activePanelIndex = MutableStateFlow(0)
+    val activePanelIndex: StateFlow<Int> = _activePanelIndex.asStateFlow()
+
+    private val _trimBordersEnabled = MutableStateFlow(prefs.getBoolean(KEY_TRIM_BORDERS, false))
+    val trimBordersEnabled: StateFlow<Boolean> = _trimBordersEnabled.asStateFlow()
 
     private val _hudVisible = MutableStateFlow(false)
     val hudVisible: StateFlow<Boolean> = _hudVisible.asStateFlow()
@@ -101,19 +117,14 @@ class ReaderViewModel(
     private val _loadedPageBitmap = MutableStateFlow<LoadedPageBitmap?>(null)
     val loadedPageBitmap: StateFlow<LoadedPageBitmap?> = _loadedPageBitmap.asStateFlow()
 
-    /** Second page of the current two-page spread (even page + 1), when active. */
     private val _secondaryPageBitmap = MutableStateFlow<LoadedPageBitmap?>(null)
     val secondaryPageBitmap: StateFlow<LoadedPageBitmap?> = _secondaryPageBitmap.asStateFlow()
 
-    /** True while paged mode is rendering a two-page spread across a wide landscape window. */
-    private val _spreadActive = MutableStateFlow(false)
-    val spreadActive: StateFlow<Boolean> = _spreadActive.asStateFlow()
+    private val _primaryTrimRect = MutableStateFlow<PageCropRect?>(null)
+    val primaryTrimRect: StateFlow<PageCropRect?> = _primaryTrimRect.asStateFlow()
 
-    private val readerPrefs = app.getSharedPreferences(READER_PREFS, Context.MODE_PRIVATE)
-    private val _twoPageSpreadEnabled = MutableStateFlow(
-        readerPrefs.getBoolean(KEY_TWO_PAGE_SPREAD, true)
-    )
-    val twoPageSpreadEnabled: StateFlow<Boolean> = _twoPageSpreadEnabled.asStateFlow()
+    private val _secondaryTrimRect = MutableStateFlow<PageCropRect?>(null)
+    val secondaryTrimRect: StateFlow<PageCropRect?> = _secondaryTrimRect.asStateFlow()
 
     private val _pageEdgeColors = MutableStateFlow<PageEdgeColors?>(null)
     val pageEdgeColors: StateFlow<PageEdgeColors?> = _pageEdgeColors.asStateFlow()
@@ -127,21 +138,21 @@ class ReaderViewModel(
     private var pageCache: PageBitmapCache? = null
     private var initializedFromComic: Boolean = false
     private var loadPageJob: Job? = null
-    private var webtoonPersistPageJob: Job? = null
+    private var persistPageJob: Job? = null
     private var chapterScanJob: Job? = null
+    private var pendingPanelAtEnd: Boolean = false
 
     init {
         viewModelScope.launch {
             comic.collect { entity ->
                 if (entity != null && !initializedFromComic) {
                     initializedFromComic = true
+                    _readingDirection.value = entity.readingDirection
                     _loadError.value = null
                     pageCache?.close()
                     pageCache = null
                     val cacheResult = withContext(Dispatchers.IO) {
-                        runCatching {
-                            PageBitmapCache(entity.localFilePath, entity.format, app.cacheDir)
-                        }
+                        runCatching { PageBitmapCache(entity.localFilePath, entity.format, app.cacheDir) }
                     }
                     cacheResult.exceptionOrNull()?.let { err ->
                         if (err is CancellationException) throw err
@@ -149,41 +160,38 @@ class ReaderViewModel(
                     val cache = cacheResult.getOrElse { err ->
                         _isPageLoading.value = false
                         _loadError.value = err.message?.takeIf { it.isNotBlank() }
-                            ?: "Unable to open comic file."
+                            ?: "Не удалось открыть файл комикса."
                         return@collect
                     }
                     pageCache = cache
                     val totalPages = cache.pageCount.coerceAtLeast(entity.pageCount)
                     val rawStartPage = entity.lastReadPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-                    val startPage = if (_spreadActive.value) {
-                        FoldLayoutPolicy.spreadBasePage(rawStartPage)
-                    } else {
-                        rawStartPage
-                    }
                     _readingMode.value = entity.readingMode
                     if (_readingMode.value != ReadingMode.PAGED) {
                         _spreadActive.value = false
                     }
+                    val startPage = if (_spreadActive.value && !_guidedViewEnabled.value) {
+                        FoldLayoutPolicy.spreadBasePage(rawStartPage)
+                    } else {
+                        rawStartPage
+                    }
                     _currentPage.value = startPage
-                    _webtoonJumpRequest.value = WebtoonJumpRequest(
-                        pageIndex = startPage,
-                        nonce = _webtoonJumpRequest.value.nonce + 1,
-                    )
+                    _webtoonJumpRequest.value = WebtoonJumpRequest(startPage, _webtoonJumpRequest.value.nonce + 1)
+                    _verticalJumpRequest.value = WebtoonJumpRequest(startPage, _verticalJumpRequest.value.nonce + 1)
                     loadPage(startPage)
+                    viewModelScope.launch { comicRepository.recordReadingEvent(comicId, startPage) }
                     viewModelScope.launch {
                         val allDims = cache.loadAllPageDimensions()
-                        if (allDims.isNotEmpty()) {
-                            _pageDimensionsByPage.value = allDims
-                        }
+                        if (allDims.isNotEmpty()) _pageDimensionsByPage.value = allDims
                     }
-                    if (entity.processingStatus == ProcessingStatus.READY &&
-                        entity.bubbleSortVersion < BubbleSorter.CURRENT_SORT_VERSION
-                    ) {
-                        viewModelScope.launch {
-                            comicRepository.upgradeBubbleOrderingIfNeeded(entity, startPage)
-                        }
+                    viewModelScope.launch {
+                        val xml = comicRepository.readComicInfoXml(entity)
+                        _metadata.value = ComicInfoParser.parse(xml)
+                        _metadataLoaded.value = true
                     }
-                    if (totalPages >= 12) {
+                    // Auto-scan chapter boundaries only for thick volumes/omnibuses; shorter
+                    // issues can be scanned manually from the reader HUD.
+                    if (totalPages >= 30) {
                         val scannedVersion = readChapterDetectorVersion(comicId)
                         val needsAutoScan = !entity.chaptersScanned ||
                             scannedVersion < ChapterDetector.CURRENT_DETECTOR_VERSION
@@ -204,223 +212,231 @@ class ReaderViewModel(
                 }
             }
         }
-        viewModelScope.launch {
-            bubblesByPage.collect {
-                prewarmNextBubbleForPosition()
-            }
-        }
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Navigation
+    // ---------------------------------------------------------------------------------------
+
     fun stepForward() {
-        if (_readingMode.value == ReadingMode.PAGED && _spreadActive.value) {
-            stepForwardInSpread()
-            return
+        when {
+            _readingMode.value != ReadingMode.PAGED -> Unit
+            _guidedViewEnabled.value -> stepGuidedForward()
+            _spreadActive.value -> stepForwardInSpread()
+            else -> stepForwardSingle()
         }
-        val totalPages = totalPageCount()
-        if (totalPages <= 0) return
-        val currentPageIdx = _currentPage.value
-        val currentBubbleIdx = _activeBubbleIndex.value
-        val nextPosition = ReaderNavigator.stepForward(
-            currentPage = currentPageIdx,
-            activeBubbleIndex = currentBubbleIdx,
-            totalPages = totalPages,
-            bubbleZoomEnabled = _bubbleZoomEnabled.value,
-            currentPageBubbleCount = bubblesByPage.value[currentPageIdx]?.size ?: 0,
-        )
-        if (nextPosition.pageIndex == currentPageIdx &&
-            nextPosition.activeBubbleIndex == currentBubbleIdx &&
-            currentPageIdx >= totalPages - 1
-        ) {
-            markCompleted()
-        }
-        applyPosition(nextPosition)
     }
 
     fun stepBackward() {
-        if (_readingMode.value == ReadingMode.PAGED && _spreadActive.value) {
-            stepBackwardInSpread()
-            return
+        when {
+            _readingMode.value != ReadingMode.PAGED -> Unit
+            _guidedViewEnabled.value -> stepGuidedBackward()
+            _spreadActive.value -> stepBackwardInSpread()
+            else -> stepBackwardSingle()
         }
-        val nextPosition = ReaderNavigator.stepBackward(
-            currentPage = _currentPage.value,
-            activeBubbleIndex = _activeBubbleIndex.value,
-            bubbleZoomEnabled = _bubbleZoomEnabled.value,
-        )
-        applyPosition(nextPosition)
+    }
+
+    private fun stepForwardSingle() {
+        val total = totalPageCount()
+        if (total <= 0) return
+        val current = _currentPage.value
+        if (current + 1 < total) {
+            navigateToPage(current + 1)
+        } else {
+            markCompleted()
+        }
+    }
+
+    private fun stepBackwardSingle() {
+        val current = _currentPage.value
+        if (current > 0) navigateToPage(current - 1)
     }
 
     private fun stepForwardInSpread() {
         val total = totalPageCount()
         if (total <= 0) return
         val base = FoldLayoutPolicy.spreadBasePage(_currentPage.value).coerceAtMost(total - 1)
-        val pages = FoldLayoutPolicy.spreadPages(base, total, spreadActive = true)
-        val bubbles = bubblesForPages(pages)
-        if (_bubbleZoomEnabled.value) {
-            val nextBubbleIndex = _activeBubbleIndex.value + 1
-            if (nextBubbleIndex in bubbles.indices) {
-                _activeBubbleIndex.value = nextBubbleIndex
-                prewarmNextBubbleForPosition()
-                return
-            }
-        }
         val nextBase = base + 2
-        if (nextBase < total) {
-            navigateToPage(nextBase, ReaderNavigator.OVERVIEW_BUBBLE_INDEX)
-            return
-        }
-        markCompleted()
+        if (nextBase < total) navigateToPage(nextBase) else markCompleted()
     }
 
     private fun stepBackwardInSpread() {
+        val base = FoldLayoutPolicy.spreadBasePage(_currentPage.value)
+        if (base > 0) navigateToPage((base - 2).coerceAtLeast(0))
+    }
+
+    private fun stepGuidedForward() {
         val total = totalPageCount()
-        if (total <= 0) return
-        val base = FoldLayoutPolicy.spreadBasePage(_currentPage.value).coerceAtMost(total - 1)
-        val pages = FoldLayoutPolicy.spreadPages(base, total, spreadActive = true)
-        val bubbles = bubblesForPages(pages)
-        val currentBubbleIndex = _activeBubbleIndex.value
-        if (_bubbleZoomEnabled.value) {
-            if (currentBubbleIndex > 0) {
-                _activeBubbleIndex.value = (currentBubbleIndex - 1).coerceAtMost(bubbles.lastIndex)
-                prewarmNextBubbleForPosition()
-                return
-            }
-            if (currentBubbleIndex == 0) {
-                _activeBubbleIndex.value = ReaderNavigator.OVERVIEW_BUBBLE_INDEX
-                return
-            }
+        if (total <= 0 || _isPageLoading.value) return
+        if (_loadedPageBitmap.value?.pageIndex != _currentPage.value) return
+        val panels = _panels.value
+        if (panels.isEmpty()) return
+        val active = _activePanelIndex.value
+        if (active + 1 < panels.size) {
+            _activePanelIndex.value = active + 1
+            return
         }
-        if (base > 0) {
-            navigateToPage((base - 2).coerceAtLeast(0), ReaderNavigator.OVERVIEW_BUBBLE_INDEX)
+        if (_currentPage.value + 1 < total) {
+            navigateToPage(_currentPage.value + 1, panelAtEnd = false)
+        } else {
+            markCompleted()
+        }
+    }
+
+    private fun stepGuidedBackward() {
+        if (_isPageLoading.value) return
+        if (_loadedPageBitmap.value?.pageIndex != _currentPage.value) return
+        val panels = _panels.value
+        val active = _activePanelIndex.value
+        if (panels.isNotEmpty() && active > 0) {
+            _activePanelIndex.value = active - 1
+            return
+        }
+        if (_currentPage.value > 0) {
+            navigateToPage(_currentPage.value - 1, panelAtEnd = true)
         }
     }
 
     fun jumpToPage(pageIndex: Int) {
         val total = totalPageCount()
         if (total <= 0) return
-        val nextPosition = ReaderNavigator.jumpToPage(pageIndex, total)
-        if (_readingMode.value == ReadingMode.WEBTOON) {
-            _currentPage.value = nextPosition.pageIndex
-            _activeBubbleIndex.value = ReaderNavigator.OVERVIEW_BUBBLE_INDEX
-            _webtoonJumpRequest.value = WebtoonJumpRequest(
-                pageIndex = nextPosition.pageIndex,
-                nonce = _webtoonJumpRequest.value.nonce + 1,
-            )
-            pageCache?.getCachedEdgeColors(nextPosition.pageIndex)?.let {
-                _pageEdgeColors.value = it
+        val target = pageIndex.coerceIn(0, total - 1)
+        when (_readingMode.value) {
+            ReadingMode.WEBTOON -> {
+                _currentPage.value = target
+                _webtoonJumpRequest.value = WebtoonJumpRequest(target, _webtoonJumpRequest.value.nonce + 1)
+                pageCache?.getCachedEdgeColors(target)?.let { _pageEdgeColors.value = it }
+                persistVisiblePage(target, recordEvent = true)
             }
-            persistLastReadPageDebounced(nextPosition.pageIndex)
-            return
-        }
-        if (_spreadActive.value) {
-            applyPosition(
-                nextPosition.copy(
-                    pageIndex = FoldLayoutPolicy.spreadBasePage(nextPosition.pageIndex),
-                )
-            )
-        } else {
-            applyPosition(nextPosition)
+            ReadingMode.VERTICAL -> {
+                _currentPage.value = target
+                _verticalJumpRequest.value = WebtoonJumpRequest(target, _verticalJumpRequest.value.nonce + 1)
+                pageCache?.getCachedEdgeColors(target)?.let { _pageEdgeColors.value = it }
+                persistVisiblePage(target, recordEvent = true)
+            }
+            ReadingMode.PAGED -> {
+                val resolvedTarget = if (_spreadActive.value && !_guidedViewEnabled.value) {
+                    FoldLayoutPolicy.spreadBasePage(target)
+                } else {
+                    target
+                }
+                if (resolvedTarget == _currentPage.value) {
+                    if (_guidedViewEnabled.value) {
+                        pendingPanelAtEnd = false
+                        loadPage(resolvedTarget)
+                    }
+                } else {
+                    navigateToPage(resolvedTarget)
+                }
+            }
         }
     }
+
+    fun toggleHud() {
+        _hudVisible.value = !_hudVisible.value
+    }
+
+    fun hideHud() {
+        if (_hudVisible.value) _hudVisible.value = false
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Reading modes & display preferences
+    // ---------------------------------------------------------------------------------------
 
     fun setReadingMode(mode: ReadingMode) {
         if (_readingMode.value == mode) return
         if (mode != ReadingMode.PAGED) {
             _spreadActive.value = false
             _secondaryPageBitmap.value = null
+            _secondaryTrimRect.value = null
+            _panels.value = emptyList()
+            _activePanelIndex.value = 0
         }
-        _activeBubbleIndex.value = ReaderNavigator.OVERVIEW_BUBBLE_INDEX
         _readingMode.value = mode
-        viewModelScope.launch {
-            comicRepository.updateReadingMode(comicId, mode)
-        }
+        viewModelScope.launch { comicRepository.updateReadingMode(comicId, mode) }
         val page = _currentPage.value
-        if (mode == ReadingMode.WEBTOON) {
-            _webtoonJumpRequest.value = WebtoonJumpRequest(
-                pageIndex = page,
-                nonce = _webtoonJumpRequest.value.nonce + 1,
-            )
-        } else {
-            loadPage(page)
+        when (mode) {
+            ReadingMode.WEBTOON -> {
+                _webtoonJumpRequest.value = WebtoonJumpRequest(page, _webtoonJumpRequest.value.nonce + 1)
+            }
+            ReadingMode.VERTICAL -> {
+                _verticalJumpRequest.value = WebtoonJumpRequest(page, _verticalJumpRequest.value.nonce + 1)
+                loadPage(page)
+            }
+            ReadingMode.PAGED -> loadPage(page)
         }
-    }
-
-    fun toggleReadingMode() {
-        val next = if (_readingMode.value == ReadingMode.PAGED) {
-            ReadingMode.WEBTOON
-        } else {
-            ReadingMode.PAGED
-        }
-        setReadingMode(next)
     }
 
     fun setTwoPageSpreadEnabled(enabled: Boolean) {
         if (_twoPageSpreadEnabled.value == enabled) return
         _twoPageSpreadEnabled.value = enabled
-        readerPrefs.edit().putBoolean(KEY_TWO_PAGE_SPREAD, enabled).apply()
+        prefs.edit().putBoolean(KEY_TWO_PAGE_SPREAD, enabled).apply()
     }
 
     /**
-     * Called by the reader UI when the window is wide enough (and the preference allows)
-     * to show two pages side by side. Keeps currentPage anchored to the even spread base.
+     * Called by the reader UI when the window is wide enough and both the preference and
+     * Guided View allow a two-page spread. Keeps currentPage anchored to the even spread base.
      */
     fun setSpreadActive(active: Boolean) {
         val shouldBeActive = active &&
             _readingMode.value == ReadingMode.PAGED &&
+            !_guidedViewEnabled.value &&
             totalPageCount() > 1
         if (_spreadActive.value == shouldBeActive) return
         val total = totalPageCount()
         if (total <= 0) return
-
-        val oldPage = _currentPage.value.coerceIn(0, total - 1)
-        val oldBubbleId = if (_spreadActive.value) {
-            val oldSpreadPages = FoldLayoutPolicy.spreadPages(oldPage, total, spreadActive = true)
-            bubblesForPages(oldSpreadPages).getOrNull(_activeBubbleIndex.value)?.id
-        } else {
-            (bubblesByPage.value[oldPage] ?: emptyList())
-                .getOrNull(_activeBubbleIndex.value)
-                ?.id
-        }
         _spreadActive.value = shouldBeActive
-
+        val oldPage = _currentPage.value.coerceIn(0, total - 1)
         if (shouldBeActive) {
             val base = FoldLayoutPolicy.spreadBasePage(oldPage)
             _currentPage.value = base
-            val spreadPages = FoldLayoutPolicy.spreadPages(base, total, spreadActive = true)
-            _activeBubbleIndex.value = if (oldBubbleId != null) {
-                bubblesForPages(spreadPages).indexOfFirst { it.id == oldBubbleId }
-            } else {
-                ReaderNavigator.OVERVIEW_BUBBLE_INDEX
-            }
             _secondaryPageBitmap.value = null
+            _secondaryTrimRect.value = null
             loadPage(base)
-            if (base != oldPage) {
-                viewModelScope.launch { comicRepository.updateLastReadPage(comicId, base) }
-            }
-            return
-        }
-
-        val base = FoldLayoutPolicy.spreadBasePage(oldPage).coerceAtMost(total - 1)
-        val secondaryPage = base + 1
-        if (oldBubbleId != null && secondaryPage < total) {
-            val secondaryBubbles = bubblesByPage.value[secondaryPage] ?: emptyList()
-            val secondaryBubbleIndex = secondaryBubbles.indexOfFirst { it.id == oldBubbleId }
-            if (secondaryBubbleIndex >= 0) {
-                _currentPage.value = secondaryPage
-                _activeBubbleIndex.value = secondaryBubbleIndex
-                _secondaryPageBitmap.value = null
-                loadPage(secondaryPage)
-                viewModelScope.launch { comicRepository.updateLastReadPage(comicId, secondaryPage) }
-                return
-            }
-        }
-        _currentPage.value = base
-        _activeBubbleIndex.value = if (oldBubbleId != null) {
-            (bubblesByPage.value[base] ?: emptyList()).indexOfFirst { it.id == oldBubbleId }
+            if (base != oldPage) persistVisiblePage(base, recordEvent = false)
         } else {
-            ReaderNavigator.OVERVIEW_BUBBLE_INDEX
+            loadPage(oldPage)
         }
-        _secondaryPageBitmap.value = null
-        loadPage(base)
+    }
+
+    fun setGuidedViewEnabled(enabled: Boolean) {
+        if (_guidedViewEnabled.value == enabled) return
+        _guidedViewEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_GUIDED_VIEW, enabled).apply()
+        if (enabled) {
+            if (_readingMode.value != ReadingMode.PAGED) {
+                setReadingMode(ReadingMode.PAGED)
+            }
+            if (_spreadActive.value) {
+                _spreadActive.value = false
+                _secondaryPageBitmap.value = null
+                _secondaryTrimRect.value = null
+            }
+            pendingPanelAtEnd = false
+            _panels.value = emptyList()
+            _activePanelIndex.value = 0
+            loadPage(_currentPage.value)
+        } else {
+            _activePanelIndex.value = 0
+            _panels.value = emptyList()
+            // Let the UI re-request a spread if the window is wide enough.
+            loadPage(_currentPage.value)
+        }
+    }
+
+    fun setTrimBordersEnabled(enabled: Boolean) {
+        if (_trimBordersEnabled.value == enabled) return
+        _trimBordersEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_TRIM_BORDERS, enabled).apply()
+        viewModelScope.launch {
+            val primary = _loadedPageBitmap.value
+            val secondary = _secondaryPageBitmap.value
+            val primaryRect = if (enabled && primary != null) computeTrimRect(primary.bitmap) else null
+            val secondaryRect = if (enabled && secondary != null) computeTrimRect(secondary.bitmap) else null
+            _primaryTrimRect.value = primaryRect
+            _secondaryTrimRect.value = secondaryRect
+        }
     }
 
     fun setWebtoonSidePadding(fraction: Float) {
@@ -430,6 +446,25 @@ class ReaderViewModel(
     fun toggleWebtoonPageGap() {
         _webtoonPageGapEnabled.value = !_webtoonPageGapEnabled.value
     }
+
+    fun toggleReadingDirection() {
+        val next = if (_readingDirection.value == ReadingDirection.LTR) {
+            ReadingDirection.RTL
+        } else {
+            ReadingDirection.LTR
+        }
+        _readingDirection.value = next
+        viewModelScope.launch {
+            comicRepository.updateReadingDirection(comicId, next)
+            if (_guidedViewEnabled.value && _readingMode.value == ReadingMode.PAGED) {
+                refreshGuidedPanels()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Visible page tracking for Webtoon / Vertical modes
+    // ---------------------------------------------------------------------------------------
 
     fun onWebtoonVisiblePageChanged(
         pageIndex: Int,
@@ -441,247 +476,62 @@ class ReaderViewModel(
         val cache = pageCache
         if (_currentPage.value != clamped) {
             _currentPage.value = clamped
-            persistLastReadPageDebounced(clamped)
+            persistVisiblePage(clamped, recordEvent = true)
         }
         cache?.prefetchWebtoonWindow(clamped, slicesByPage)
-        val cachedEdge = cache?.getCachedEdgeColors(clamped)
-        if (cachedEdge != null) {
-            _pageEdgeColors.value = cachedEdge
-        } else if (cache != null) {
-            viewModelScope.launch {
-                val bmp = cache.getCachedPage(clamped)
-                if (bmp != null && !bmp.isRecycled && _currentPage.value == clamped) {
-                    _pageEdgeColors.value = cache.getOrExtractEdgeColors(clamped, bmp)
-                }
-            }
-        }
+        updateEdgeColorsForPage(clamped)
     }
 
-    fun focusBubbleInWebtoon(pageIndex: Int, bubbleIndex: Int) {
-        if (!_bubbleZoomEnabled.value) return
-        val pageBubbles = bubblesByPage.value[pageIndex] ?: emptyList()
-        if (bubbleIndex !in pageBubbles.indices) return
-        _hudVisible.value = false
-        val pageChanged = pageIndex != _currentPage.value
-        _currentPage.value = pageIndex
-        _activeBubbleIndex.value = bubbleIndex
-        if (pageChanged) {
-            persistLastReadPageDebounced(pageIndex)
+    fun onVerticalVisiblePageChanged(pageIndex: Int) {
+        val total = totalPageCount()
+        if (total <= 0) return
+        val clamped = pageIndex.coerceIn(0, total - 1)
+        if (_currentPage.value != clamped) {
+            _currentPage.value = clamped
+            persistVisiblePage(clamped, recordEvent = true)
         }
+        updateEdgeColorsForPage(clamped)
+    }
+
+    private fun updateEdgeColorsForPage(pageIndex: Int) {
         val cache = pageCache ?: return
-        viewModelScope.launch {
-            val pageBitmap = cache.getOrLoadPage(pageIndex)
-            if (pageBitmap != null && !pageBitmap.isRecycled && _currentPage.value == pageIndex) {
-                _loadedPageBitmap.value = LoadedPageBitmap(pageIndex, pageBitmap)
-                prewarmNextBubble(pageIndex, bubbleIndex, pageBitmap)
-            }
-        }
-    }
-
-    fun stepBubbleInWebtoon(forward: Boolean) {
-        val page = _currentPage.value
-        val activeIdx = _activeBubbleIndex.value
-        val pageBubbles = bubblesByPage.value[page] ?: emptyList()
-        if (forward) {
-            val next = activeIdx + 1
-            if (next in pageBubbles.indices) {
-                focusBubbleInWebtoon(page, next)
-                return
-            }
-            val total = totalPageCount()
-            for (p in (page + 1) until total) {
-                val nextPageBubbles = bubblesByPage.value[p] ?: emptyList()
-                if (nextPageBubbles.isNotEmpty()) {
-                    _webtoonJumpRequest.value = WebtoonJumpRequest(
-                        pageIndex = p,
-                        nonce = _webtoonJumpRequest.value.nonce + 1,
-                    )
-                    focusBubbleInWebtoon(p, 0)
-                    return
-                }
-            }
-            dismissActiveBubble()
+        val cached = cache.getCachedEdgeColors(pageIndex)
+        if (cached != null) {
+            if (_currentPage.value == pageIndex) _pageEdgeColors.value = cached
             return
         }
-        val prev = activeIdx - 1
-        if (prev in pageBubbles.indices) {
-            focusBubbleInWebtoon(page, prev)
-            return
-        }
-        for (p in (page - 1) downTo 0) {
-            val prevPageBubbles = bubblesByPage.value[p] ?: emptyList()
-            if (prevPageBubbles.isNotEmpty()) {
-                _webtoonJumpRequest.value = WebtoonJumpRequest(
-                    pageIndex = p,
-                    nonce = _webtoonJumpRequest.value.nonce + 1,
-                )
-                focusBubbleInWebtoon(p, prevPageBubbles.lastIndex)
-                return
-            }
-        }
-        dismissActiveBubble()
-    }
-
-    fun focusBubble(bubbleIndex: Int) {
-        focusBubbleOnPage(_currentPage.value, bubbleIndex)
-    }
-
-    /**
-     * Focuses a bubble on any currently visible page. In two-page spread mode the active
-     * bubble index runs across both pages in reading order (even page first, then odd page).
-     */
-    fun focusBubbleOnPage(pageIndex: Int, bubbleIndex: Int) {
-        if (!_bubbleZoomEnabled.value) return
-        val total = totalPageCount()
-        if (total <= 0 || pageIndex !in 0 until total) return
-        val visiblePages = currentPagedPages()
-        if (pageIndex !in visiblePages) return
-        val pageBubbles = bubblesByPage.value[pageIndex] ?: emptyList()
-        if (bubbleIndex !in pageBubbles.indices) return
-        val targetBubble = pageBubbles[bubbleIndex]
-        val flatBubbles = if (visiblePages.size > 1) bubblesForPages(visiblePages) else pageBubbles
-        val flatIndex = flatBubbles.indexOfFirst { it.id == targetBubble.id }
-        if (flatIndex < 0) return
-        if (_activeBubbleIndex.value == flatIndex) {
-            dismissActiveBubble()
-            return
-        }
-        _hudVisible.value = false
-        _activeBubbleIndex.value = flatIndex
-        prewarmNextBubbleForPosition()
-    }
-
-    fun dismissActiveBubble() {
-        if (_activeBubbleIndex.value != ReaderNavigator.OVERVIEW_BUBBLE_INDEX) {
-            _activeBubbleIndex.value = ReaderNavigator.OVERVIEW_BUBBLE_INDEX
-        }
-    }
-
-    fun toggleHud() {
-        _hudVisible.value = !_hudVisible.value
-    }
-
-    fun hideHud() {
-        if (_hudVisible.value) {
-            _hudVisible.value = false
-        }
-    }
-
-    fun toggleBubbleZoom() {
-        val next = !_bubbleZoomEnabled.value
-        _bubbleZoomEnabled.value = next
-        if (!next) {
-            _activeBubbleIndex.value = ReaderNavigator.OVERVIEW_BUBBLE_INDEX
-        }
-    }
-
-    fun setMagnification(scale: Float) {
-        _preferredMagnification.value = scale.coerceIn(MIN_MAGNIFICATION, MAX_MAGNIFICATION)
-    }
-
-    fun toggleReadingDirection() {
-        val entity = comic.value ?: return
-        val nextDirection = if (entity.readingDirection == ReadingDirection.LTR) {
-            ReadingDirection.RTL
-        } else {
-            ReadingDirection.LTR
-        }
         viewModelScope.launch {
-            comicRepository.updateReadingDirectionAndResort(comicId, nextDirection)
-            _activeBubbleIndex.value = ReaderNavigator.OVERVIEW_BUBBLE_INDEX
-        }
-    }
-
-    fun getCachedPage(pageIndex: Int): Bitmap? = pageCache?.getCachedPage(pageIndex)
-
-    suspend fun getOrLoadPage(pageIndex: Int): Bitmap? = pageCache?.getOrLoadPage(pageIndex)
-
-    fun getCachedSlice(slice: WebtoonSlice): Bitmap? = pageCache?.getCachedSlice(slice)
-
-    suspend fun getOrLoadSlice(slice: WebtoonSlice): Bitmap? = pageCache?.getOrLoadSlice(slice)
-
-    fun getCachedBubbleCutout(bubbleId: Long): BubbleCutout? = pageCache?.getCachedBubbleCutout(bubbleId)
-
-    suspend fun getOrExtractBubbleCutout(pageBitmap: Bitmap, bubble: BubbleEntity): BubbleCutout? {
-        val cache = pageCache
-        return if (cache != null) {
-            cache.getOrExtractBubbleCutout(pageBitmap, bubble)
-        } else {
-            BubbleCutoutExtractor.extract(pageBitmap, bubble)
-        }
-    }
-
-    fun totalPageCount(): Int = pageCache?.pageCount ?: comic.value?.pageCount ?: 0
-
-    fun markCompleted() {
-        if (comic.value?.isCompleted == true) return
-        viewModelScope.launch {
-            comicRepository.setComicCompleted(comicId, isCompleted = true)
-        }
-    }
-
-    private fun persistLastReadPageDebounced(pageIndex: Int) {
-        webtoonPersistPageJob?.cancel()
-        webtoonPersistPageJob = viewModelScope.launch {
-            delay(350L)
-            comicRepository.updateLastReadPage(comicId, pageIndex)
-            val total = totalPageCount()
-            if (total > 1 && pageIndex >= total - 1 && comic.value?.isCompleted != true) {
-                comicRepository.setComicCompleted(comicId, isCompleted = true)
+            val bitmap = cache.getOrLoadPage(pageIndex)
+            if (bitmap != null && !bitmap.isRecycled && _currentPage.value == pageIndex) {
+                _pageEdgeColors.value = cache.getOrExtractEdgeColors(pageIndex, bitmap)
             }
         }
     }
 
-    private fun applyPosition(position: ReaderPosition) {
-        if (position.pageIndex != _currentPage.value) {
-            navigateToPage(position.pageIndex, position.activeBubbleIndex)
-        } else {
-            _activeBubbleIndex.value = position.activeBubbleIndex
-            prewarmNextBubbleForPosition()
-        }
-    }
+    // ---------------------------------------------------------------------------------------
+    // Page loading
+    // ---------------------------------------------------------------------------------------
 
-    /** Pages currently shown in paged mode; two pages only while a spread is active. */
-    private fun currentPagedPages(): List<Int> {
-        if (_readingMode.value == ReadingMode.PAGED && _spreadActive.value) {
-            val total = totalPageCount()
-            if (total > 0) {
-                return FoldLayoutPolicy.spreadPages(_currentPage.value, total, spreadActive = true)
-            }
-        }
-        return listOf(_currentPage.value)
-    }
-
-    private fun bubblesForPages(pages: List<Int>): List<BubbleEntity> {
-        return pages.flatMap { page -> bubblesByPage.value[page] ?: emptyList() }
-    }
-
-    private fun navigateToPage(targetPage: Int, targetBubbleIndex: Int) {
+    private fun navigateToPage(targetPage: Int, panelAtEnd: Boolean = false) {
         _currentPage.value = targetPage
-        _activeBubbleIndex.value = targetBubbleIndex
-        pageCache?.getCachedEdgeColors(targetPage)?.let {
-            _pageEdgeColors.value = it
-        }
+        pendingPanelAtEnd = panelAtEnd
+        pageCache?.getCachedEdgeColors(targetPage)?.let { _pageEdgeColors.value = it }
         loadPage(targetPage)
-        val total = totalPageCount()
-        val reachedLastPage = total > 0 && targetPage >= total - 1
-        viewModelScope.launch {
-            comicRepository.updateLastReadPage(comicId, targetPage)
-            if (reachedLastPage && comic.value?.isCompleted != true) {
-                comicRepository.setComicCompleted(comicId, isCompleted = true)
-            }
-        }
+        persistVisiblePage(targetPage, recordEvent = true)
     }
 
     private fun loadPage(pageIndex: Int) {
         val cache = pageCache ?: return
         loadPageJob?.cancel()
+        _isPageLoading.value = true
+        _loadError.value = null
         loadPageJob = viewModelScope.launch {
-            _isPageLoading.value = true
             val total = cache.pageCount
-            val useSpread = _readingMode.value == ReadingMode.PAGED && _spreadActive.value
-            val base = if (useSpread) FoldLayoutPolicy.spreadBasePage(pageIndex) else pageIndex
-            val secondaryPage = if (useSpread && base + 1 < total) base + 1 else null
+            val spreadAllowed = _readingMode.value == ReadingMode.PAGED &&
+                _spreadActive.value &&
+                !_guidedViewEnabled.value
+            val base = if (spreadAllowed) FoldLayoutPolicy.spreadBasePage(pageIndex) else pageIndex
+            val secondaryPage = if (spreadAllowed && base + 1 < total) base + 1 else null
 
             val (primary, secondary) = coroutineScope {
                 val primaryDeferred = async { cache.getOrLoadPage(base) }
@@ -693,6 +543,15 @@ class ReaderViewModel(
             } else {
                 null
             }
+            val guided = _guidedViewEnabled.value && _readingMode.value == ReadingMode.PAGED
+            val computedPanels = if (guided && primary != null && !primary.isRecycled) {
+                detectPanelsSafe(primary, _readingDirection.value)
+            } else {
+                emptyList()
+            }
+            val primaryRect = if (_trimBordersEnabled.value && primary != null) computeTrimRect(primary) else null
+            val secondaryRect = if (_trimBordersEnabled.value && secondary != null) computeTrimRect(secondary) else null
+
             if (_currentPage.value == pageIndex) {
                 _loadedPageBitmap.value = if (primary != null && !primary.isRecycled) {
                     LoadedPageBitmap(base, primary)
@@ -706,62 +565,88 @@ class ReaderViewModel(
                 } else {
                     null
                 }
-                if (edgeColors != null) {
-                    _pageEdgeColors.value = edgeColors
+                _primaryTrimRect.value = primaryRect
+                _secondaryTrimRect.value = secondaryRect
+                if (edgeColors != null) _pageEdgeColors.value = edgeColors
+                if (primary == null || primary.isRecycled) {
+                    _panels.value = emptyList()
+                    _activePanelIndex.value = 0
+                } else if (guided) {
+                    val finalPanels = computedPanels.ifEmpty { listOf(FULL_PAGE_PANEL) }
+                    _panels.value = finalPanels
+                    _activePanelIndex.value = if (pendingPanelAtEnd) finalPanels.lastIndex else 0
+                    pendingPanelAtEnd = false
+                } else {
+                    _panels.value = emptyList()
+                    _activePanelIndex.value = 0
                 }
                 _isPageLoading.value = false
-                if (primary != null && !primary.isRecycled) {
-                    prewarmNextBubbleForPosition()
-                }
-                // Warm the pages just outside the current spread.
                 cache.prefetchAdjacent(secondaryPage ?: base)
             }
         }
     }
 
-    /** Warms the cutout of the next bubble in the current page or spread. */
-    private fun prewarmNextBubbleForPosition() {
-        if (!_bubbleZoomEnabled.value) return
-        val cache = pageCache ?: return
-        val pages = if (_readingMode.value == ReadingMode.PAGED) {
-            currentPagedPages()
-        } else {
-            listOf(_currentPage.value)
-        }
-        val bubbles = if (pages.size > 1) {
-            bubblesForPages(pages)
-        } else {
-            bubblesByPage.value[pages.first()] ?: emptyList()
-        }
-        val nextBubble = bubbles.getOrNull(_activeBubbleIndex.value + 1) ?: return
-        val bitmap = when (nextBubble.pageIndex) {
-            _loadedPageBitmap.value?.pageIndex -> _loadedPageBitmap.value?.bitmap
-            _secondaryPageBitmap.value?.pageIndex -> _secondaryPageBitmap.value?.bitmap
-            else -> null
-        } ?: return
-        if (!bitmap.isRecycled) {
-            cache.prewarmBubbleCutout(bitmap, nextBubble)
+    private suspend fun detectPanelsSafe(bitmap: Bitmap, direction: ReadingDirection): List<ComicPanel> {
+        return withContext(Dispatchers.Default) {
+            runCatching {
+                ComicPanelDetector.detectPanels(bitmap, direction, emptyList())
+            }.getOrDefault(emptyList())
         }
     }
 
-    private fun prewarmNextBubble(
-        pageIndex: Int,
-        currentBubbleIndex: Int,
-        explicitBitmap: Bitmap? = null,
-    ) {
-        if (!_bubbleZoomEnabled.value) return
-        val cache = pageCache ?: return
-        val bitmap = explicitBitmap ?: _loadedPageBitmap.value
-            ?.takeIf { it.pageIndex == pageIndex }
-            ?.bitmap
-            ?: return
-        if (bitmap.isRecycled || _currentPage.value != pageIndex) return
-        val pageBubbles = bubblesByPage.value[pageIndex] ?: emptyList()
-        val nextIndex = currentBubbleIndex + 1
-        if (nextIndex in pageBubbles.indices) {
-            cache.prewarmBubbleCutout(bitmap, pageBubbles[nextIndex])
+    private suspend fun computeTrimRect(bitmap: Bitmap): PageCropRect? {
+        return withContext(Dispatchers.Default) {
+            runCatching { PageBorderTrimmer.compute(bitmap) }.getOrNull()
         }
     }
+
+    private suspend fun refreshGuidedPanels() {
+        val page = _currentPage.value
+        val primary = _loadedPageBitmap.value
+            ?.takeIf { it.pageIndex == page }
+            ?.bitmap
+            ?.takeIf { !it.isRecycled }
+            ?: return
+        val computed = detectPanelsSafe(primary, _readingDirection.value)
+        if (_currentPage.value == page && _guidedViewEnabled.value) {
+            _panels.value = computed.ifEmpty { listOf(FULL_PAGE_PANEL) }
+            _activePanelIndex.value = 0
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Persistence, stats, chapters
+    // ---------------------------------------------------------------------------------------
+
+    private fun persistVisiblePage(pageIndex: Int, recordEvent: Boolean) {
+        if (recordEvent) {
+            viewModelScope.launch { comicRepository.recordReadingEvent(comicId, pageIndex) }
+        }
+        persistPageJob?.cancel()
+        persistPageJob = viewModelScope.launch {
+            delay(350L)
+            comicRepository.updateLastReadPage(comicId, pageIndex)
+            val total = totalPageCount()
+            if (total > 1 && pageIndex >= total - 1 && comic.value?.isCompleted != true) {
+                comicRepository.setComicCompleted(comicId, isCompleted = true)
+            }
+        }
+    }
+
+    fun markCompleted() {
+        if (comic.value?.isCompleted == true) return
+        viewModelScope.launch { comicRepository.setComicCompleted(comicId, isCompleted = true) }
+    }
+
+    fun totalPageCount(): Int = pageCache?.pageCount ?: comic.value?.pageCount ?: 0
+
+    fun getCachedPage(pageIndex: Int): Bitmap? = pageCache?.getCachedPage(pageIndex)
+
+    suspend fun getOrLoadPage(pageIndex: Int): Bitmap? = pageCache?.getOrLoadPage(pageIndex)
+
+    fun getCachedSlice(slice: WebtoonSlice): Bitmap? = pageCache?.getCachedSlice(slice)
+
+    suspend fun getOrLoadSlice(slice: WebtoonSlice): Bitmap? = pageCache?.getOrLoadSlice(slice)
 
     fun scanChapters() {
         if (chapterScanJob?.isActive == true) return
@@ -801,7 +686,7 @@ class ReaderViewModel(
 
     override fun onCleared() {
         loadPageJob?.cancel()
-        webtoonPersistPageJob?.cancel()
+        persistPageJob?.cancel()
         chapterScanJob?.cancel()
         pageCache?.close()
         pageCache = null
@@ -822,9 +707,9 @@ class ReaderViewModel(
         private const val CHAPTER_SCAN_PREFS = "chapter_scan_versions"
         private const val READER_PREFS = "reader_display_prefs"
         private const val KEY_TWO_PAGE_SPREAD = "two_page_spread_enabled"
-        const val MIN_MAGNIFICATION: Float = 1.4f
-        const val MAX_MAGNIFICATION: Float = 3.5f
-        const val DEFAULT_MAGNIFICATION: Float = 3.5f
+        private const val KEY_GUIDED_VIEW = "guided_view_enabled"
+        private const val KEY_TRIM_BORDERS = "trim_borders_enabled"
         const val MAX_WEBTOON_SIDE_PADDING: Float = 0.24f
+        val FULL_PAGE_PANEL = ComicPanel(0f, 0f, 1f, 1f)
     }
 }

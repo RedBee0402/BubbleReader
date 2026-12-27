@@ -112,6 +112,27 @@ object ComicRunGrouper {
         return entries
     }
 
+    /** Lists missing whole-number issues between existing issues of a run (e.g. #1, #2, #4 → #3). */
+    fun findMissingIssueLabels(issues: List<RunIssueItem>, maxMissing: Int = 4): List<String> {
+        if (issues.size < 2) return emptyList()
+        val sorted = issues.sortedBy { it.parsed.issueNumber }
+        val missing = ArrayList<String>()
+        for (i in 0 until sorted.size - 1) {
+            val a = sorted[i].parsed.issueNumber
+            val b = sorted[i + 1].parsed.issueNumber
+            if (a % 1.0 != 0.0 || b % 1.0 != 0.0) continue
+            val gap = (b - a).toInt() - 1
+            if (gap <= 0 || gap > 12) continue
+            for (n in (a.toInt() + 1)..(b.toInt() - 1)) {
+                val label = sorted[i].parsed.issueLabel
+                val prefix = label.substringBeforeLast(a.toInt().toString(), missingDelimiterValue = "#")
+                missing.add("$prefix$n")
+                if (missing.size >= maxMissing) return missing
+            }
+        }
+        return missing
+    }
+
     fun pickContinueReading(entries: List<LibraryShelfEntry>): ComicEntity? {
         val orderedReadyUnread = entries
             .flatMap { entry ->

@@ -19,8 +19,14 @@ interface ComicDao {
     @Query("SELECT * FROM comics WHERE id = :comicId")
     fun observeComic(comicId: Long): Flow<ComicEntity?>
 
+    @Query("SELECT * FROM comics ORDER BY createdAt ASC")
+    suspend fun getAllComicsOnce(): List<ComicEntity>
+
     @Query("SELECT * FROM comics WHERE id = :comicId")
     suspend fun getComicById(comicId: Long): ComicEntity?
+
+    @Query("SELECT * FROM comics WHERE localFilePath = :path LIMIT 1")
+    suspend fun getComicByFilePath(path: String): ComicEntity?
 
     @Query(
         "SELECT * FROM comics WHERE processingStatus IN (:processing, :queued) " +
@@ -65,6 +71,9 @@ interface ComicDao {
 
     @Query("UPDATE comics SET isCompleted = :isCompleted WHERE id = :comicId")
     suspend fun updateCompleted(comicId: Long, isCompleted: Boolean)
+
+    @Query("UPDATE comics SET isFavorite = :isFavorite WHERE id = :comicId")
+    suspend fun updateFavorite(comicId: Long, isFavorite: Boolean)
 
     @Query("UPDATE comics SET isCompleted = :isCompleted, lastReadPage = :pageIndex WHERE id = :comicId")
     suspend fun updateCompletedAndPage(comicId: Long, isCompleted: Boolean, pageIndex: Int)

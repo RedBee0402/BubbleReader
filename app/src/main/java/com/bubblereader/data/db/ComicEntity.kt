@@ -22,6 +22,8 @@ data class ComicEntity(
     val estimatedSecondsRemaining: Int = 0,
     val lastReadPage: Int = 0,
     val isCompleted: Boolean = false,
+    val isFavorite: Boolean = false,
+    /** Kept for database compatibility with older BubbleReader installs. */
     val bubbleSortVersion: Int = 0,
     val chaptersScanned: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()

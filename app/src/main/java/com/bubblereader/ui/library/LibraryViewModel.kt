@@ -2,17 +2,24 @@ package com.bubblereader.ui.library
 
 import android.app.Application
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bubblereader.BubbleReaderApplication
 import com.bubblereader.data.db.ComicEntity
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
-import com.bubblereader.data.repository.ModelUiState
+import com.bubblereader.data.opds.OpdsDownload
+import com.bubblereader.data.opds.OpdsFeed
+import com.bubblereader.data.stats.ReadingStats
+import com.bubblereader.data.stats.ReadingStatsCalculator
 import com.bubblereader.worker.BatchImportProgress
 import com.bubblereader.worker.ComicQueuePlanner
 import com.bubblereader.worker.PendingComicImport
+import java.io.File
+import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -20,25 +27,32 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as BubbleReaderApplication
     private val comicRepository = app.comicRepository
     private val importManager = app.comicImportManager
-    private val modelRepository = app.modelRepository
+    private val opdsClient = app.opdsClient
 
     val comics: StateFlow<List<ComicEntity>> = comicRepository
         .observeAllComics()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = emptyList()
-        )
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
-    val modelUiState: StateFlow<ModelUiState> = modelRepository.uiState
+    private val readingEvents = comicRepository.observeReadingEvents()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val stats: StateFlow<ReadingStats> = combine(comics, readingEvents) { comicsList, events ->
+        ReadingStatsCalculator.compute(
+            events = events,
+            comicsById = comicsList.associateBy { it.id },
+            todayEpochDay = LocalDate.now().toEpochDay(),
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), ReadingStats())
 
     private val _pendingImports = MutableStateFlow<List<PendingComicImport>>(emptyList())
     val pendingImports: StateFlow<List<PendingComicImport>> = _pendingImports.asStateFlow()
@@ -52,11 +66,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val _userMessages = Channel<String>(Channel.BUFFERED)
     val userMessages: Flow<String> = _userMessages.receiveAsFlow()
 
+    private val _opdsDownloadingTitle = MutableStateFlow<String?>(null)
+    val opdsDownloadingTitle: StateFlow<String?> = _opdsDownloadingTitle.asStateFlow()
+
     private var inspectJob: Job? = null
-    private var modelOperationJob: Job? = null
 
     private fun emitMessage(message: String) {
         _userMessages.trySend(message)
+    }
+
+    fun showMessage(message: String) {
+        emitMessage(message)
     }
 
     fun onComicFilesPicked(uris: List<Uri>) {
@@ -65,14 +85,66 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             val inspection = importManager.inspectPickedUris(uris)
             if (_isImporting.value) return@launch
             if (inspection.validItems.isEmpty()) {
-                emitMessage("Unsupported files. Choose .cbz, .cbr, or .pdf comics.")
+                emitMessage("Поддерживаются файлы .cbz, .cbr и .pdf.")
             } else {
                 _pendingImports.value = inspection.validItems
                 if (inspection.skippedCount > 0) {
-                    emitMessage("Skipped ${inspection.skippedCount} unsupported file(s).")
+                    emitMessage("Пропущено неподдерживаемых файлов: ${inspection.skippedCount}.")
                 }
             }
         }
+    }
+
+    /** Recursively scans a folder picked through the system tree picker (local or cloud provider). */
+    fun onFolderPicked(treeUri: Uri) {
+        if (_isImporting.value || inspectJob?.isActive == true) return
+        inspectJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = DocumentFile.fromTreeUri(app, treeUri)
+                        ?: return@runCatching emptyList<Uri>()
+                    val uris = ArrayList<Uri>()
+                    val queue = ArrayDeque<DocumentFile>()
+                    queue.add(root)
+                    while (queue.isNotEmpty() && uris.size < MAX_FOLDER_FILES) {
+                        val dir = queue.removeFirst()
+                        val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+                        for (child in children) {
+                            if (uris.size >= MAX_FOLDER_FILES) break
+                            if (child.isDirectory) {
+                                queue.add(child)
+                            } else if (child.isFile && isSupportedArchiveName(child.name)) {
+                                child.uri?.let { uris.add(it) }
+                            }
+                        }
+                    }
+                    uris
+                }
+            }
+            val uris = result.getOrElse {
+                emitMessage("Не удалось прочитать папку: ${it.message ?: "ошибка доступа"}")
+                return@launch
+            }
+            if (uris.isEmpty()) {
+                emitMessage("В выбранной папке не найдено файлов .cbz, .cbr или .pdf.")
+                return@launch
+            }
+            val inspection = importManager.inspectPickedUris(uris)
+            if (inspection.validItems.isEmpty()) {
+                emitMessage("В папке не найдено поддерживаемых комиксов.")
+            } else {
+                _pendingImports.value = inspection.validItems
+                if (inspection.skippedCount > 0) {
+                    emitMessage("Пропущено файлов: ${inspection.skippedCount}.")
+                }
+            }
+        }
+    }
+
+    private fun isSupportedArchiveName(name: String?): Boolean {
+        val lower = name?.lowercase() ?: return false
+        return lower.endsWith(".cbz") || lower.endsWith(".cbr") || lower.endsWith(".pdf") ||
+            lower.endsWith(".zip") || lower.endsWith(".rar")
     }
 
     fun removePendingImport(item: PendingComicImport) {
@@ -81,19 +153,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissImportDialog() {
-        if (!_isImporting.value) {
-            _pendingImports.value = emptyList()
-        }
+        if (!_isImporting.value) _pendingImports.value = emptyList()
     }
 
     fun confirmBatchImport(
         singleTitleOverride: String?,
         readingDirection: ReadingDirection,
-        readingMode: ReadingMode = ReadingMode.PAGED
+        readingMode: ReadingMode = ReadingMode.PAGED,
     ) {
         val items = _pendingImports.value
         if (items.isEmpty() || _isImporting.value) return
-
         _isImporting.value = true
         val initialTitle = if (items.size == 1 && !singleTitleOverride.isNullOrBlank()) {
             singleTitleOverride
@@ -101,7 +170,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             items.first().suggestedTitle
         }
         _importProgress.value = BatchImportProgress(1, items.size, initialTitle)
-
         viewModelScope.launch {
             try {
                 val result = importManager.importComicsBatch(
@@ -109,26 +177,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     readingDirection = readingDirection,
                     readingMode = readingMode,
                     singleTitleOverride = singleTitleOverride,
-                    onProgress = { progress ->
-                        _importProgress.value = progress
-                    }
+                    onProgress = { progress -> _importProgress.value = progress },
                 )
-
                 _pendingImports.value = emptyList()
-
-                val msg = ComicQueuePlanner.formatBatchImportMessage(
-                    result.importedComicIds.size,
-                    result.failedTitles.size
-                )
-                if (msg != null) {
-                    emitMessage(msg)
-                } else if (result.failedTitles.isNotEmpty()) {
-                    emitMessage("Failed to import \"${result.failedTitles.first()}\".")
-                }
+                val parts = ArrayList<String>()
+                if (result.importedComicIds.isNotEmpty()) parts.add("Добавлено: ${result.importedComicIds.size}")
+                if (result.failedTitles.isNotEmpty()) parts.add("Ошибок: ${result.failedTitles.size}")
+                emitMessage(parts.joinToString(" • ").ifBlank { "Импорт завершён." })
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                emitMessage(e.message ?: "Failed to import comics.")
+                emitMessage(e.message ?: "Не удалось импортировать комиксы.")
             } finally {
                 _isImporting.value = false
                 _importProgress.value = null
@@ -136,29 +195,40 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun toggleReadingDirection(comic: ComicEntity) {
-        val next = if (comic.readingDirection == ReadingDirection.LTR) {
-            ReadingDirection.RTL
-        } else {
-            ReadingDirection.LTR
-        }
+    fun toggleFavorite(comic: ComicEntity) {
+        val next = !comic.isFavorite
         viewModelScope.launch {
-            comicRepository.updateReadingDirectionAndResort(comic.id, next)
-            emitMessage("Reading direction updated to ${next.name}.")
+            comicRepository.setFavorite(comic.id, next)
+        }
+    }
+
+    fun toggleReadingDirection(comic: ComicEntity) {
+        val next = if (comic.readingDirection == ReadingDirection.LTR) ReadingDirection.RTL else ReadingDirection.LTR
+        viewModelScope.launch {
+            comicRepository.updateReadingDirection(comic.id, next)
+            emitMessage(if (next == ReadingDirection.RTL) "Направление: манга (справа налево)." else "Направление: западные комиксы (слева направо).")
         }
     }
 
     fun toggleReadingMode(comic: ComicEntity) {
-        val next = if (comic.readingMode == ReadingMode.WEBTOON) {
-            ReadingMode.PAGED
-        } else {
-            ReadingMode.WEBTOON
+        val next = when (comic.readingMode) {
+            ReadingMode.PAGED -> ReadingMode.VERTICAL
+            ReadingMode.VERTICAL -> ReadingMode.WEBTOON
+            ReadingMode.WEBTOON -> ReadingMode.PAGED
         }
         viewModelScope.launch {
             comicRepository.updateReadingMode(comic.id, next)
-            val label = if (next == ReadingMode.WEBTOON) "Webtoon" else "Paged"
-            emitMessage("Viewing mode set to $label.")
+            val label = when (next) {
+                ReadingMode.PAGED -> "постраничный"
+                ReadingMode.VERTICAL -> "вертикальный"
+                ReadingMode.WEBTOON -> "вебтун"
+            }
+            emitMessage("Режим чтения: $label.")
         }
+    }
+
+    fun setReadingMode(comic: ComicEntity, mode: ReadingMode) {
+        viewModelScope.launch { comicRepository.updateReadingMode(comic.id, mode) }
     }
 
     fun toggleComicCompleted(comic: ComicEntity) {
@@ -167,11 +237,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             comicRepository.setComicCompleted(comic.id, nextCompleted, resetPage)
             emitMessage(
-                if (nextCompleted) {
-                    "Marked \"${comic.title}\" as completed."
-                } else {
-                    "Marked \"${comic.title}\" as unread."
-                }
+                if (nextCompleted) "Отмечено как прочитанное: «${comic.title}»."
+                else "Отмечено как непрочитанное: «${comic.title}»."
             )
         }
     }
@@ -181,11 +248,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             comicRepository.setComicsCompleted(comics.map { it.id }, isCompleted)
             emitMessage(
-                if (isCompleted) {
-                    "Marked all ${comics.size} issues of \"$runTitle\" as completed."
-                } else {
-                    "Marked all ${comics.size} issues of \"$runTitle\" as unread."
-                }
+                if (isCompleted) "Все выпуски «$runTitle» отмечены прочитанными."
+                else "Все выпуски «$runTitle» отмечены непрочитанными."
             )
         }
     }
@@ -193,43 +257,91 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun reindexComic(comicId: Long) {
         viewModelScope.launch {
             comicRepository.reindexComic(comicId)
-            emitMessage("Added to processing queue.")
+            emitMessage("Комикс поставлен в очередь сканирования.")
         }
     }
 
     fun deleteComic(comic: ComicEntity) {
         viewModelScope.launch {
             comicRepository.deleteComic(comic)
-            emitMessage("Deleted \"${comic.title}\".")
+            emitMessage("Удалено: «${comic.title}».")
         }
     }
 
-    fun importModelFromUri(uri: Uri) {
-        if (modelOperationJob?.isActive == true) return
-        modelOperationJob = viewModelScope.launch {
-            modelRepository.importModelFromUri(uri)
+    // ---------------------------------------------------------------------------------------
+    // Backup / restore (SAF)
+    // ---------------------------------------------------------------------------------------
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = comicRepository.exportBackupJson()
+                    val stream = app.contentResolver.openOutputStream(uri, "wt")
+                        ?: error("Не удалось открыть файл для записи")
+                    stream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            result.onSuccess { emitMessage("Резервная копия сохранена.") }
+                .onFailure { emitMessage("Ошибка экспорта: ${it.message ?: "неизвестная ошибка"}") }
         }
     }
 
-    fun downloadModelFromUrl(url: String) {
-        if (modelOperationJob?.isActive == true) return
-        modelOperationJob = viewModelScope.launch {
-            modelRepository.downloadModelFromUrl(url)
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = app.contentResolver.openInputStream(uri)?.use { stream ->
+                        stream.reader(Charsets.UTF_8).readText()
+                    } ?: error("Не удалось открыть файл")
+                    comicRepository.importBackupJson(text)
+                }
+            }
+            result.onSuccess { restored ->
+                val skipped = if (restored.skippedComics > 0) ", пропущено: ${restored.skippedComics}" else ""
+                emitMessage("Восстановлено комиксов: ${restored.restoredComics}$skipped • событий чтения: ${restored.restoredEvents}")
+            }.onFailure {
+                emitMessage("Ошибка импорта: ${it.message ?: "неизвестная ошибка"}")
+            }
         }
     }
 
-    fun deleteCustomModel() {
-        if (modelOperationJob?.isActive == true) return
-        modelOperationJob = viewModelScope.launch {
-            modelRepository.deleteCustomModel()
+    // ---------------------------------------------------------------------------------------
+    // OPDS / Komga catalog
+    // ---------------------------------------------------------------------------------------
+
+    suspend fun fetchOpdsFeed(url: String, username: String?, password: String?): Result<OpdsFeed> {
+        return runCatching { opdsClient.fetch(url, username, password) }
+    }
+
+    fun downloadOpdsEntry(
+        download: OpdsDownload,
+        title: String,
+        username: String?,
+        password: String?,
+        onFinished: () -> Unit = {},
+    ) {
+        if (_opdsDownloadingTitle.value != null) return
+        _opdsDownloadingTitle.value = title
+        viewModelScope.launch {
+            val result = runCatching {
+                val dir = File(app.cacheDir, "opds_downloads")
+                val file = opdsClient.download(download, title, username, password, dir)
+                val format = download.format ?: "CBZ"
+                importManager.importDownloadedFile(file, title, format)
+                    .getOrThrow()
+            }
+            result.onSuccess {
+                emitMessage("Скачано и добавлено в библиотеку: «$title».")
+            }.onFailure {
+                emitMessage("Не удалось скачать «$title»: ${it.message ?: "ошибка"}")
+            }
+            _opdsDownloadingTitle.value = null
+            onFinished()
         }
     }
 
-    fun clearModelStatusMessage() {
-        modelRepository.clearStatusMessage()
-    }
-
-    fun showMessage(message: String) {
-        emitMessage(message)
+    companion object {
+        private const val MAX_FOLDER_FILES = 400
     }
 }

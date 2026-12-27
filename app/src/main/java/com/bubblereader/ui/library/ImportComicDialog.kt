@@ -78,7 +78,7 @@ fun ImportComicDialog(
                 shapes = ButtonDefaults.shapes(),
                 enabled = !isImporting && (isBatch || title.isNotBlank())
             ) {
-                Text(if (isBatch) "Queue ${pendingItems.size}" else "Import")
+                Text(if (isBatch) "В очередь (${pendingItems.size})" else "Импортировать")
             }
         },
         dismissButton = {
@@ -87,7 +87,7 @@ fun ImportComicDialog(
                 shapes = ButtonDefaults.shapes(),
                 enabled = !isImporting
             ) {
-                Text("Cancel")
+                Text("Отмена")
             }
         },
         title = {
@@ -96,7 +96,7 @@ fun ImportComicDialog(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.s)
             ) {
                 Text(
-                    text = if (isBatch) "Import ${pendingItems.size} comics" else "Import comic",
+                    text = if (isBatch) "Импорт: ${pendingItems.size} комиксов" else "Импорт комикса",
                     modifier = Modifier.weight(1f, fill = false),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -108,7 +108,7 @@ fun ImportComicDialog(
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                 ) {
                     Text(
-                        text = if (isBatch) "QUEUE" else firstItem.format,
+                        text = if (isBatch) "ОЧЕРЕДЬ" else firstItem.format,
                         modifier = Modifier.padding(horizontal = Spacing.s, vertical = Spacing.xs),
                         maxLines = 1,
                         style = monoSmallStyle()
@@ -129,14 +129,14 @@ fun ImportComicDialog(
                         onValueChange = { title = it },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !isImporting,
-                        label = { Text("Title") },
+                        label = { Text("Название") },
                         singleLine = true
                     )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     Text(
-                        text = "Reading direction",
+                        text = "Направление чтения",
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleSmallEmphasized
                     )
@@ -154,7 +154,7 @@ fun ImportComicDialog(
                             shapes = ButtonGroupDefaults.connectedLeadingButtonShapes()
                         ) {
                             Text(
-                                text = "Western LTR",
+                                text = "Западные (LTR)",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -169,7 +169,7 @@ fun ImportComicDialog(
                             shapes = ButtonGroupDefaults.connectedTrailingButtonShapes()
                         ) {
                             Text(
-                                text = "Manga RTL",
+                                text = "Манга (RTL)",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -177,11 +177,11 @@ fun ImportComicDialog(
                     }
                     Text(
                         text = if (isBatch) {
-                            "Applies to all ${pendingItems.size} issues. Processed 1 at a time in the background."
+                            "Применяется ко всем файлам (${pendingItems.size}). Обработка идёт по одному в фоне."
                         } else if (direction == ReadingDirection.LTR) {
-                            "Left-to-right speech bubble sequence"
+                            "Слева направо"
                         } else {
-                            "Right-to-left speech bubble sequence"
+                            "Справа налево"
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
@@ -190,7 +190,7 @@ fun ImportComicDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     Text(
-                        text = "Viewing mode",
+                        text = "Режим чтения",
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleSmallEmphasized
                     )
@@ -208,7 +208,7 @@ fun ImportComicDialog(
                             shapes = ButtonGroupDefaults.connectedLeadingButtonShapes()
                         ) {
                             Text(
-                                text = "Paged",
+                                text = "Страницы",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -223,7 +223,7 @@ fun ImportComicDialog(
                             shapes = ButtonGroupDefaults.connectedTrailingButtonShapes()
                         ) {
                             Text(
-                                text = "Webtoon",
+                                text = "Вебтун",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -231,9 +231,9 @@ fun ImportComicDialog(
                     }
                     Text(
                         text = if (readingMode == ReadingMode.WEBTOON) {
-                            "Continuous vertical long-strip scroll with pinch zoom & tap-to-enlarge bubbles"
+                            "Непрерывная вертикальная лента с масштабированием"
                         } else {
-                            "Single-page view with guided speech bubble zoom"
+                            "Горизонтальные страницы; вертикальный режим и разворот переключаются в ридере"
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
@@ -305,7 +305,7 @@ fun ImportComicDialog(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Remove ${item.suggestedTitle}",
+                                            contentDescription = "Убрать ${item.suggestedTitle}",
                                             modifier = Modifier.size(18.dp),
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -327,7 +327,7 @@ fun ImportComicDialog(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Text(
-                                text = "Copying ${importProgress.currentIndex} of ${importProgress.totalCount} • ${importProgress.currentTitle}",
+                                text = "Копирование ${importProgress.currentIndex} из ${importProgress.totalCount} • ${importProgress.currentTitle}",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -341,7 +341,7 @@ fun ImportComicDialog(
                         ) {
                             LoadingIndicator(modifier = Modifier.size(28.dp))
                             Text(
-                                text = "Copying comic to library",
+                                text = "Копирование комикса в библиотеку",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall
                             )

@@ -696,7 +696,7 @@ fun WebtoonReaderView(
                             verticalArrangement = Arrangement.spacedBy(Spacing.m),
                         ) {
                             Text(
-                                text = "End of issue • $totalPages pages",
+                                text = "Конец выпуска • $totalPages стр.",
                                 style = monoSmallStyle(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -710,7 +710,7 @@ fun WebtoonReaderView(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.size(Spacing.s))
-                                Text("Back to library")
+                                Text("В библиотеку")
                             }
                         }
                     }
@@ -898,9 +898,9 @@ private fun WebtoonSliceItem(
         if (validBitmap != null) {
             val imageBitmap = remember(validBitmap) { validBitmap.asImageBitmap() }
             val description = if (slice.sliceCount > 1) {
-                "Page ${slice.pageIndex + 1}, section ${slice.sliceIndex + 1}"
+                "Страница ${slice.pageIndex + 1}, фрагмент ${slice.sliceIndex + 1}"
             } else {
-                "Page ${slice.pageIndex + 1}"
+                "Страница ${slice.pageIndex + 1}"
             }
             Image(
                 bitmap = imageBitmap,

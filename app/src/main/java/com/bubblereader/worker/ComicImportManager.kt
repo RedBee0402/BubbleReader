@@ -40,7 +40,6 @@ class ComicImportManager(
 ) {
     private val appContext = context.applicationContext
     private val comicDao = database.comicDao()
-    private val bubbleDao = database.bubbleDao()
     private val comicsDir = File(appContext.filesDir, "comics").apply { mkdirs() }
     private val coversDir = File(appContext.filesDir, "covers").apply { mkdirs() }
     private val workManager = WorkManager.getInstance(appContext)
@@ -48,10 +47,8 @@ class ComicImportManager(
     private val lastCreatedTimestamp = AtomicLong(0L)
 
     fun inspectPickedUri(uri: Uri): PendingComicImport? {
-        val displayName = resolveDisplayName(uri) ?: "Untitled Comic"
-        val mimeType = runCatching {
-            appContext.contentResolver.getType(uri)
-        }.getOrNull().orEmpty()
+        val displayName = resolveDisplayName(uri) ?: "Без названия"
+        val mimeType = runCatching { appContext.contentResolver.getType(uri) }.getOrNull().orEmpty()
         val format = ComicFormatDetector.detectFromMetadata(displayName, mimeType)
             ?: sniffFormatFromUri(uri)
             ?: return null
@@ -59,12 +56,8 @@ class ComicImportManager(
             .substringBeforeLast('.')
             .replace('_', ' ')
             .trim()
-            .ifBlank { "Untitled Comic" }
-        return PendingComicImport(
-            uri = uri,
-            suggestedTitle = suggestedTitle,
-            format = format,
-        )
+            .ifBlank { "Без названия" }
+        return PendingComicImport(uri = uri, suggestedTitle = suggestedTitle, format = format)
     }
 
     suspend fun inspectPickedUris(uris: List<Uri>): BatchUriInspection = withContext(Dispatchers.IO) {
@@ -80,13 +73,8 @@ class ComicImportManager(
             }
             yield()
         }
-        valid.sortWith { a, b ->
-            NaturalSortComparator.compare(a.suggestedTitle, b.suggestedTitle)
-        }
-        BatchUriInspection(
-            validItems = valid,
-            skippedCount = skipped,
-        )
+        valid.sortWith { a, b -> NaturalSortComparator.compare(a.suggestedTitle, b.suggestedTitle) }
+        BatchUriInspection(validItems = valid, skippedCount = skipped)
     }
 
     suspend fun importComic(
@@ -95,85 +83,130 @@ class ComicImportManager(
         readingDirection: ReadingDirection,
         readingMode: ReadingMode = ReadingMode.PAGED,
     ): Result<Long> = withContext(Dispatchers.IO) {
+        val extension = extensionFor(pending.format)
         val fileId = UUID.randomUUID().toString()
-        val initialExt = when (pending.format.uppercase(Locale.ROOT)) {
-            ComicFormatDetector.FORMAT_PDF -> "pdf"
-            ComicFormatDetector.FORMAT_CBR -> "cbr"
-            else -> "cbz"
-        }
-        val destFile = File(comicsDir, "$fileId.$initialExt")
+        val destFile = File(comicsDir, "$fileId.$extension")
         val coverFile = File(coversDir, "$fileId.jpg")
-
-        val comicId = try {
+        try {
             val inputStream = appContext.contentResolver.openInputStream(pending.uri)
-                ?: throw IOException("Cannot read selected comic file.")
+                ?: throw IOException("Не удалось открыть выбранный файл.")
             inputStream.use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output, bufferSize = 32768)
                     output.fd.sync()
                 }
             }
-
-            val actualFormat = ComicFormatDetector.detectFromFile(destFile) ?: pending.format
-            val pageCount = ComicPageSourceFactory.open(destFile, actualFormat, appContext.cacheDir).use { source ->
-                val count = source.pageCount
-                if (count <= 0) {
-                    throw IllegalArgumentException("Comic archive contains no readable pages.")
-                }
-                val coverBitmap = source.decodePage(0, COVER_MAX_DIMENSION)
-                if (coverBitmap != null) {
-                    try {
-                        val compressed = FileOutputStream(coverFile).use { out ->
-                            coverBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                        }
-                        if (!compressed) {
-                            coverFile.delete()
-                        }
-                    } finally {
-                        if (!coverBitmap.isRecycled) {
-                            coverBitmap.recycle()
-                        }
-                    }
-                }
-                count
-            }
-
-            val resolvedTitle = title.trim().ifBlank { pending.suggestedTitle }
-            val entity = ComicEntity(
-                title = resolvedTitle,
-                localFilePath = destFile.absolutePath,
-                coverImagePath = if (coverFile.exists() && coverFile.length() > 0L) coverFile.absolutePath else "",
-                format = actualFormat,
-                pageCount = pageCount,
+            registerImportedFile(
+                destFile = destFile,
+                coverFile = coverFile,
+                title = title.trim().ifBlank { pending.suggestedTitle },
+                fallbackFormat = pending.format,
                 readingDirection = readingDirection,
                 readingMode = readingMode,
-                processingStatus = ProcessingStatus.QUEUED,
-                processedPages = 0,
-                estimatedSecondsRemaining = pageCount * 2,
-                lastReadPage = 0,
-                createdAt = nextMonotonicTimestamp(),
             )
-            comicDao.insertComic(entity)
         } catch (ce: CancellationException) {
-            runCatching { CbrPageSource.clearCacheForFile(appContext.cacheDir, destFile) }
-            destFile.delete()
-            coverFile.delete()
+            cleanupFailedImport(destFile, coverFile)
             throw ce
         } catch (t: Throwable) {
-            runCatching { CbrPageSource.clearCacheForFile(appContext.cacheDir, destFile) }
-            destFile.delete()
-            coverFile.delete()
-            return@withContext Result.failure(t)
+            cleanupFailedImport(destFile, coverFile)
+            Result.failure(t)
         }
+    }
 
+    /** Imports an already downloaded local file (OPDS/Komga) and removes the temporary source. */
+    suspend fun importDownloadedFile(
+        sourceFile: File,
+        title: String,
+        fallbackFormat: String,
+        readingDirection: ReadingDirection = ReadingDirection.LTR,
+        readingMode: ReadingMode = ReadingMode.PAGED,
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        val extension = extensionFor(fallbackFormat)
+        val fileId = UUID.randomUUID().toString()
+        val destFile = File(comicsDir, "$fileId.$extension")
+        val coverFile = File(coversDir, "$fileId.jpg")
+        try {
+            sourceFile.copyTo(destFile, overwrite = true)
+            sourceFile.delete()
+            registerImportedFile(
+                destFile = destFile,
+                coverFile = coverFile,
+                title = title.trim().ifBlank { sourceFile.nameWithoutExtension },
+                fallbackFormat = fallbackFormat,
+                readingDirection = readingDirection,
+                readingMode = readingMode,
+            )
+        } catch (ce: CancellationException) {
+            cleanupFailedImport(destFile, coverFile)
+            throw ce
+        } catch (t: Throwable) {
+            cleanupFailedImport(destFile, coverFile)
+            Result.failure(t)
+        }
+    }
+
+    private suspend fun registerImportedFile(
+        destFile: File,
+        coverFile: File,
+        title: String,
+        fallbackFormat: String,
+        readingDirection: ReadingDirection,
+        readingMode: ReadingMode,
+    ): Result<Long> {
+        val actualFormat = ComicFormatDetector.detectFromFile(destFile) ?: fallbackFormat
+        val pageCount = ComicPageSourceFactory.open(destFile, actualFormat, appContext.cacheDir).use { source ->
+            val count = source.pageCount
+            if (count <= 0) {
+                throw IllegalArgumentException("В архиве нет читаемых страниц.")
+            }
+            val coverBitmap = source.decodePage(0, COVER_MAX_DIMENSION)
+            if (coverBitmap != null) {
+                try {
+                    val compressed = FileOutputStream(coverFile).use { out ->
+                        coverBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                    }
+                    if (!compressed) coverFile.delete()
+                } finally {
+                    if (!coverBitmap.isRecycled) coverBitmap.recycle()
+                }
+            }
+            count
+        }
+        val entity = ComicEntity(
+            title = title,
+            localFilePath = destFile.absolutePath,
+            coverImagePath = if (coverFile.exists() && coverFile.length() > 0L) coverFile.absolutePath else "",
+            format = actualFormat,
+            pageCount = pageCount,
+            readingDirection = readingDirection,
+            readingMode = readingMode,
+            processingStatus = ProcessingStatus.QUEUED,
+            processedPages = 0,
+            estimatedSecondsRemaining = 1,
+            lastReadPage = 0,
+            createdAt = nextMonotonicTimestamp(),
+        )
+        val comicId = comicDao.insertComic(entity)
         try {
             enqueueQueueProcessing()
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.w(TAG, "Comic $comicId imported, but failed to enqueue background indexing", t)
+            Log.w(TAG, "Comic $comicId imported, but failed to enqueue background scan", t)
         }
-        Result.success(comicId)
+        return Result.success(comicId)
+    }
+
+    private fun cleanupFailedImport(destFile: File, coverFile: File) {
+        runCatching { CbrPageSource.clearCacheForFile(appContext.cacheDir, destFile) }
+        destFile.delete()
+        coverFile.delete()
+    }
+
+    private fun extensionFor(format: String): String = when (format.uppercase(Locale.ROOT)) {
+        ComicFormatDetector.FORMAT_PDF -> "pdf"
+        ComicFormatDetector.FORMAT_CBR -> "cbr"
+        else -> "cbz"
     }
 
     suspend fun importComicsBatch(
@@ -184,10 +217,7 @@ class ComicImportManager(
         onProgress: (BatchImportProgress) -> Unit = {},
     ): BatchImportResult = withContext(Dispatchers.IO) {
         if (items.isEmpty()) {
-            return@withContext BatchImportResult(
-                importedComicIds = emptyList(),
-                failedTitles = emptyList(),
-            )
+            return@withContext BatchImportResult(emptyList(), emptyList())
         }
         val importedIds = ArrayList<Long>(items.size)
         val failedTitles = ArrayList<String>()
@@ -197,52 +227,33 @@ class ComicImportManager(
             } else {
                 item.suggestedTitle
             }
-            onProgress(
-                BatchImportProgress(
-                    currentIndex = index + 1,
-                    totalCount = items.size,
-                    currentTitle = resolvedTitle,
-                ),
-            )
-            importComic(
-                pending = item,
-                title = resolvedTitle,
-                readingDirection = readingDirection,
-                readingMode = readingMode,
-            ).onSuccess { comicId ->
-                importedIds.add(comicId)
-            }.onFailure {
-                failedTitles.add(resolvedTitle)
-            }
+            onProgress(BatchImportProgress(index + 1, items.size, resolvedTitle))
+            importComic(item, resolvedTitle, readingDirection, readingMode)
+                .onSuccess { importedIds.add(it) }
+                .onFailure { failedTitles.add(resolvedTitle) }
             yield()
         }
-        BatchImportResult(
-            importedComicIds = importedIds,
-            failedTitles = failedTitles,
-        )
+        BatchImportResult(importedComicIds = importedIds, failedTitles = failedTitles)
     }
 
     suspend fun enqueueReindex(comicId: Long) = withContext(Dispatchers.IO) {
-        BubbleIndexWorker.requestAbortComic(comicId)
+        ComicScanWorker.requestAbortComic(comicId)
         var enqueued = false
         database.withTransaction {
             val comic = comicDao.getComicById(comicId) ?: return@withTransaction
-            bubbleDao.deleteBubblesForComic(comicId)
             comicDao.updateProgress(
                 comicId = comicId,
                 status = ProcessingStatus.QUEUED,
                 processedPages = 0,
-                estimatedSecondsRemaining = comic.pageCount * 2,
+                estimatedSecondsRemaining = 1,
             )
             enqueued = true
         }
-        if (enqueued) {
-            enqueueQueueProcessing()
-        }
+        if (enqueued) enqueueQueueProcessing()
     }
 
     fun cancelWork(comicId: Long) {
-        BubbleIndexWorker.requestAbortComic(comicId)
+        ComicScanWorker.requestAbortComic(comicId)
     }
 
     suspend fun resumeQueueIfPending() = withContext(Dispatchers.IO) {
@@ -265,19 +276,19 @@ class ComicImportManager(
 
     private fun readQueueWorkStates(): List<WorkInfo.State> {
         return runCatching {
-            workManager.getWorkInfosForUniqueWork(BubbleIndexWorker.QUEUE_WORK_NAME)
+            workManager.getWorkInfosForUniqueWork(ComicScanWorker.QUEUE_WORK_NAME)
                 .get()
                 .map { it.state }
         }.getOrDefault(emptyList())
     }
 
     private fun enqueueSequentialQueueRequest() {
-        val request = OneTimeWorkRequestBuilder<BubbleIndexWorker>()
-            .addTag(BubbleIndexWorker.WORK_TAG_QUEUE)
+        val request = OneTimeWorkRequestBuilder<ComicScanWorker>()
+            .addTag(ComicScanWorker.WORK_TAG_QUEUE)
             .setBackoffCriteria(BackoffPolicy.LINEAR, 10L, TimeUnit.SECONDS)
             .build()
         workManager.enqueueUniqueWork(
-            BubbleIndexWorker.QUEUE_WORK_NAME,
+            ComicScanWorker.QUEUE_WORK_NAME,
             ExistingWorkPolicy.APPEND_OR_REPLACE,
             request,
         )
@@ -323,11 +334,7 @@ class ComicImportManager(
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) {
-                        cursor.getString(idx)?.takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
+                    if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
                 } else {
                     null
                 }

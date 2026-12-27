@@ -16,6 +16,12 @@ interface ChapterDao {
     @Query("SELECT * FROM chapters WHERE comicId = :comicId ORDER BY startPage ASC, chapterIndex ASC")
     suspend fun getChaptersForComic(comicId: Long): List<ChapterEntity>
 
+    @Query("SELECT * FROM chapters ORDER BY comicId ASC, startPage ASC")
+    suspend fun getAllChaptersOnce(): List<ChapterEntity>
+
+    @Query("DELETE FROM chapters")
+    suspend fun deleteAllChapters()
+
     @Query("SELECT COUNT(*) FROM chapters WHERE comicId = :comicId")
     suspend fun countChaptersForComic(comicId: Long): Int
 
