@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import com.bubblereader.comic.PageDimensions
 import com.bubblereader.data.db.BubbleEntity
 import com.bubblereader.data.model.ReadingDirection
+import com.bubblereader.ui.FoldLayoutPolicy
 import com.bubblereader.ui.theme.Spacing
 import com.bubblereader.ui.theme.monoSmallStyle
 import kotlin.math.abs
@@ -145,9 +146,10 @@ fun WebtoonReaderView(
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialListIndex)
 
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panX by remember { mutableFloatStateOf(0f) }
-    var panY by remember { mutableFloatStateOf(0f) }
+    // Saved so unfolding/folding or resizing mid-scroll keeps the reader's zoom and pan.
+    var zoomScale by rememberSaveable { mutableFloatStateOf(1f) }
+    var panX by rememberSaveable { mutableFloatStateOf(0f) }
+    var panY by rememberSaveable { mutableFloatStateOf(0f) }
     var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
 
     var lastHandledJumpNonce by rememberSaveable { mutableIntStateOf(-1) }
@@ -232,7 +234,13 @@ fun WebtoonReaderView(
     ) {
         val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val sidePaddingDp = maxWidth * sidePaddingFraction
+        // Cap the strip width on wide displays (e.g. unfolded Fold 8) while keeping
+        // the user's chosen side padding on phone-width cover windows.
+        val effectiveSidePadding = FoldLayoutPolicy.effectiveWebtoonSidePadding(
+            viewportWidthDp = maxWidth.value,
+            requestedFraction = sidePaddingFraction,
+        )
+        val sidePaddingDp = maxWidth * effectiveSidePadding
         val sidePaddingPx = with(density) { sidePaddingDp.toPx() }
         val stripWidthPx = (viewportW - 2f * sidePaddingPx).coerceAtLeast(1f)
         val pageGapDp = if (pageGapEnabled) 8.dp else 0.dp

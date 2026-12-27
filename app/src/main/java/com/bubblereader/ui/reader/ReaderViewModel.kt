@@ -18,9 +18,12 @@ import com.bubblereader.data.model.ReadingMode
 import com.bubblereader.data.repository.ComicRepository
 import com.bubblereader.detection.BubbleSorter
 import com.bubblereader.detection.ChapterDetector
+import com.bubblereader.ui.FoldLayoutPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -98,6 +101,20 @@ class ReaderViewModel(
     private val _loadedPageBitmap = MutableStateFlow<LoadedPageBitmap?>(null)
     val loadedPageBitmap: StateFlow<LoadedPageBitmap?> = _loadedPageBitmap.asStateFlow()
 
+    /** Second page of the current two-page spread (even page + 1), when active. */
+    private val _secondaryPageBitmap = MutableStateFlow<LoadedPageBitmap?>(null)
+    val secondaryPageBitmap: StateFlow<LoadedPageBitmap?> = _secondaryPageBitmap.asStateFlow()
+
+    /** True while paged mode is rendering a two-page spread across a wide landscape window. */
+    private val _spreadActive = MutableStateFlow(false)
+    val spreadActive: StateFlow<Boolean> = _spreadActive.asStateFlow()
+
+    private val readerPrefs = app.getSharedPreferences(READER_PREFS, Context.MODE_PRIVATE)
+    private val _twoPageSpreadEnabled = MutableStateFlow(
+        readerPrefs.getBoolean(KEY_TWO_PAGE_SPREAD, true)
+    )
+    val twoPageSpreadEnabled: StateFlow<Boolean> = _twoPageSpreadEnabled.asStateFlow()
+
     private val _pageEdgeColors = MutableStateFlow<PageEdgeColors?>(null)
     val pageEdgeColors: StateFlow<PageEdgeColors?> = _pageEdgeColors.asStateFlow()
 
@@ -137,8 +154,16 @@ class ReaderViewModel(
                     }
                     pageCache = cache
                     val totalPages = cache.pageCount.coerceAtLeast(entity.pageCount)
-                    val startPage = entity.lastReadPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                    val rawStartPage = entity.lastReadPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                    val startPage = if (_spreadActive.value) {
+                        FoldLayoutPolicy.spreadBasePage(rawStartPage)
+                    } else {
+                        rawStartPage
+                    }
                     _readingMode.value = entity.readingMode
+                    if (_readingMode.value != ReadingMode.PAGED) {
+                        _spreadActive.value = false
+                    }
                     _currentPage.value = startPage
                     _webtoonJumpRequest.value = WebtoonJumpRequest(
                         pageIndex = startPage,
@@ -181,12 +206,16 @@ class ReaderViewModel(
         }
         viewModelScope.launch {
             bubblesByPage.collect {
-                prewarmNextBubble(_currentPage.value, _activeBubbleIndex.value)
+                prewarmNextBubbleForPosition()
             }
         }
     }
 
     fun stepForward() {
+        if (_readingMode.value == ReadingMode.PAGED && _spreadActive.value) {
+            stepForwardInSpread()
+            return
+        }
         val totalPages = totalPageCount()
         if (totalPages <= 0) return
         val currentPageIdx = _currentPage.value
@@ -208,12 +237,61 @@ class ReaderViewModel(
     }
 
     fun stepBackward() {
+        if (_readingMode.value == ReadingMode.PAGED && _spreadActive.value) {
+            stepBackwardInSpread()
+            return
+        }
         val nextPosition = ReaderNavigator.stepBackward(
             currentPage = _currentPage.value,
             activeBubbleIndex = _activeBubbleIndex.value,
             bubbleZoomEnabled = _bubbleZoomEnabled.value,
         )
         applyPosition(nextPosition)
+    }
+
+    private fun stepForwardInSpread() {
+        val total = totalPageCount()
+        if (total <= 0) return
+        val base = FoldLayoutPolicy.spreadBasePage(_currentPage.value).coerceAtMost(total - 1)
+        val pages = FoldLayoutPolicy.spreadPages(base, total, spreadActive = true)
+        val bubbles = bubblesForPages(pages)
+        if (_bubbleZoomEnabled.value) {
+            val nextBubbleIndex = _activeBubbleIndex.value + 1
+            if (nextBubbleIndex in bubbles.indices) {
+                _activeBubbleIndex.value = nextBubbleIndex
+                prewarmNextBubbleForPosition()
+                return
+            }
+        }
+        val nextBase = base + 2
+        if (nextBase < total) {
+            navigateToPage(nextBase, ReaderNavigator.OVERVIEW_BUBBLE_INDEX)
+            return
+        }
+        markCompleted()
+    }
+
+    private fun stepBackwardInSpread() {
+        val total = totalPageCount()
+        if (total <= 0) return
+        val base = FoldLayoutPolicy.spreadBasePage(_currentPage.value).coerceAtMost(total - 1)
+        val pages = FoldLayoutPolicy.spreadPages(base, total, spreadActive = true)
+        val bubbles = bubblesForPages(pages)
+        val currentBubbleIndex = _activeBubbleIndex.value
+        if (_bubbleZoomEnabled.value) {
+            if (currentBubbleIndex > 0) {
+                _activeBubbleIndex.value = (currentBubbleIndex - 1).coerceAtMost(bubbles.lastIndex)
+                prewarmNextBubbleForPosition()
+                return
+            }
+            if (currentBubbleIndex == 0) {
+                _activeBubbleIndex.value = ReaderNavigator.OVERVIEW_BUBBLE_INDEX
+                return
+            }
+        }
+        if (base > 0) {
+            navigateToPage((base - 2).coerceAtLeast(0), ReaderNavigator.OVERVIEW_BUBBLE_INDEX)
+        }
     }
 
     fun jumpToPage(pageIndex: Int) {
@@ -233,11 +311,23 @@ class ReaderViewModel(
             persistLastReadPageDebounced(nextPosition.pageIndex)
             return
         }
-        applyPosition(nextPosition)
+        if (_spreadActive.value) {
+            applyPosition(
+                nextPosition.copy(
+                    pageIndex = FoldLayoutPolicy.spreadBasePage(nextPosition.pageIndex),
+                )
+            )
+        } else {
+            applyPosition(nextPosition)
+        }
     }
 
     fun setReadingMode(mode: ReadingMode) {
         if (_readingMode.value == mode) return
+        if (mode != ReadingMode.PAGED) {
+            _spreadActive.value = false
+            _secondaryPageBitmap.value = null
+        }
         _activeBubbleIndex.value = ReaderNavigator.OVERVIEW_BUBBLE_INDEX
         _readingMode.value = mode
         viewModelScope.launch {
@@ -261,6 +351,76 @@ class ReaderViewModel(
             ReadingMode.PAGED
         }
         setReadingMode(next)
+    }
+
+    fun setTwoPageSpreadEnabled(enabled: Boolean) {
+        if (_twoPageSpreadEnabled.value == enabled) return
+        _twoPageSpreadEnabled.value = enabled
+        readerPrefs.edit().putBoolean(KEY_TWO_PAGE_SPREAD, enabled).apply()
+    }
+
+    /**
+     * Called by the reader UI when the window is wide enough (and the preference allows)
+     * to show two pages side by side. Keeps currentPage anchored to the even spread base.
+     */
+    fun setSpreadActive(active: Boolean) {
+        val shouldBeActive = active &&
+            _readingMode.value == ReadingMode.PAGED &&
+            totalPageCount() > 1
+        if (_spreadActive.value == shouldBeActive) return
+        val total = totalPageCount()
+        if (total <= 0) return
+
+        val oldPage = _currentPage.value.coerceIn(0, total - 1)
+        val oldBubbleId = if (_spreadActive.value) {
+            val oldSpreadPages = FoldLayoutPolicy.spreadPages(oldPage, total, spreadActive = true)
+            bubblesForPages(oldSpreadPages).getOrNull(_activeBubbleIndex.value)?.id
+        } else {
+            (bubblesByPage.value[oldPage] ?: emptyList())
+                .getOrNull(_activeBubbleIndex.value)
+                ?.id
+        }
+        _spreadActive.value = shouldBeActive
+
+        if (shouldBeActive) {
+            val base = FoldLayoutPolicy.spreadBasePage(oldPage)
+            _currentPage.value = base
+            val spreadPages = FoldLayoutPolicy.spreadPages(base, total, spreadActive = true)
+            _activeBubbleIndex.value = if (oldBubbleId != null) {
+                bubblesForPages(spreadPages).indexOfFirst { it.id == oldBubbleId }
+            } else {
+                ReaderNavigator.OVERVIEW_BUBBLE_INDEX
+            }
+            _secondaryPageBitmap.value = null
+            loadPage(base)
+            if (base != oldPage) {
+                viewModelScope.launch { comicRepository.updateLastReadPage(comicId, base) }
+            }
+            return
+        }
+
+        val base = FoldLayoutPolicy.spreadBasePage(oldPage).coerceAtMost(total - 1)
+        val secondaryPage = base + 1
+        if (oldBubbleId != null && secondaryPage < total) {
+            val secondaryBubbles = bubblesByPage.value[secondaryPage] ?: emptyList()
+            val secondaryBubbleIndex = secondaryBubbles.indexOfFirst { it.id == oldBubbleId }
+            if (secondaryBubbleIndex >= 0) {
+                _currentPage.value = secondaryPage
+                _activeBubbleIndex.value = secondaryBubbleIndex
+                _secondaryPageBitmap.value = null
+                loadPage(secondaryPage)
+                viewModelScope.launch { comicRepository.updateLastReadPage(comicId, secondaryPage) }
+                return
+            }
+        }
+        _currentPage.value = base
+        _activeBubbleIndex.value = if (oldBubbleId != null) {
+            (bubblesByPage.value[base] ?: emptyList()).indexOfFirst { it.id == oldBubbleId }
+        } else {
+            ReaderNavigator.OVERVIEW_BUBBLE_INDEX
+        }
+        _secondaryPageBitmap.value = null
+        loadPage(base)
     }
 
     fun setWebtoonSidePadding(fraction: Float) {
@@ -363,17 +523,32 @@ class ReaderViewModel(
     }
 
     fun focusBubble(bubbleIndex: Int) {
+        focusBubbleOnPage(_currentPage.value, bubbleIndex)
+    }
+
+    /**
+     * Focuses a bubble on any currently visible page. In two-page spread mode the active
+     * bubble index runs across both pages in reading order (even page first, then odd page).
+     */
+    fun focusBubbleOnPage(pageIndex: Int, bubbleIndex: Int) {
         if (!_bubbleZoomEnabled.value) return
-        val page = _currentPage.value
-        val pageBubbles = bubblesByPage.value[page] ?: emptyList()
+        val total = totalPageCount()
+        if (total <= 0 || pageIndex !in 0 until total) return
+        val visiblePages = currentPagedPages()
+        if (pageIndex !in visiblePages) return
+        val pageBubbles = bubblesByPage.value[pageIndex] ?: emptyList()
         if (bubbleIndex !in pageBubbles.indices) return
-        if (_activeBubbleIndex.value == bubbleIndex) {
+        val targetBubble = pageBubbles[bubbleIndex]
+        val flatBubbles = if (visiblePages.size > 1) bubblesForPages(visiblePages) else pageBubbles
+        val flatIndex = flatBubbles.indexOfFirst { it.id == targetBubble.id }
+        if (flatIndex < 0) return
+        if (_activeBubbleIndex.value == flatIndex) {
             dismissActiveBubble()
             return
         }
         _hudVisible.value = false
-        _activeBubbleIndex.value = bubbleIndex
-        prewarmNextBubble(page, bubbleIndex)
+        _activeBubbleIndex.value = flatIndex
+        prewarmNextBubbleForPosition()
     }
 
     fun dismissActiveBubble() {
@@ -462,8 +637,23 @@ class ReaderViewModel(
             navigateToPage(position.pageIndex, position.activeBubbleIndex)
         } else {
             _activeBubbleIndex.value = position.activeBubbleIndex
-            prewarmNextBubble(position.pageIndex, position.activeBubbleIndex)
+            prewarmNextBubbleForPosition()
         }
+    }
+
+    /** Pages currently shown in paged mode; two pages only while a spread is active. */
+    private fun currentPagedPages(): List<Int> {
+        if (_readingMode.value == ReadingMode.PAGED && _spreadActive.value) {
+            val total = totalPageCount()
+            if (total > 0) {
+                return FoldLayoutPolicy.spreadPages(_currentPage.value, total, spreadActive = true)
+            }
+        }
+        return listOf(_currentPage.value)
+    }
+
+    private fun bubblesForPages(pages: List<Int>): List<BubbleEntity> {
+        return pages.flatMap { page -> bubblesByPage.value[page] ?: emptyList() }
     }
 
     private fun navigateToPage(targetPage: Int, targetBubbleIndex: Int) {
@@ -488,15 +678,31 @@ class ReaderViewModel(
         loadPageJob?.cancel()
         loadPageJob = viewModelScope.launch {
             _isPageLoading.value = true
-            val bitmap = cache.getOrLoadPage(pageIndex)
-            val edgeColors = if (bitmap != null && !bitmap.isRecycled) {
-                cache.getOrExtractEdgeColors(pageIndex, bitmap)
+            val total = cache.pageCount
+            val useSpread = _readingMode.value == ReadingMode.PAGED && _spreadActive.value
+            val base = if (useSpread) FoldLayoutPolicy.spreadBasePage(pageIndex) else pageIndex
+            val secondaryPage = if (useSpread && base + 1 < total) base + 1 else null
+
+            val (primary, secondary) = coroutineScope {
+                val primaryDeferred = async { cache.getOrLoadPage(base) }
+                val secondaryDeferred = secondaryPage?.let { page -> async { cache.getOrLoadPage(page) } }
+                primaryDeferred.await() to secondaryDeferred?.await()
+            }
+            val edgeColors = if (primary != null && !primary.isRecycled) {
+                cache.getOrExtractEdgeColors(base, primary)
             } else {
                 null
             }
             if (_currentPage.value == pageIndex) {
-                _loadedPageBitmap.value = if (bitmap != null && !bitmap.isRecycled) {
-                    LoadedPageBitmap(pageIndex, bitmap)
+                _loadedPageBitmap.value = if (primary != null && !primary.isRecycled) {
+                    LoadedPageBitmap(base, primary)
+                } else {
+                    null
+                }
+                _secondaryPageBitmap.value = if (
+                    secondary != null && !secondary.isRecycled && secondaryPage != null
+                ) {
+                    LoadedPageBitmap(secondaryPage, secondary)
                 } else {
                     null
                 }
@@ -504,11 +710,37 @@ class ReaderViewModel(
                     _pageEdgeColors.value = edgeColors
                 }
                 _isPageLoading.value = false
-                if (bitmap != null && !bitmap.isRecycled) {
-                    prewarmNextBubble(pageIndex, _activeBubbleIndex.value, bitmap)
+                if (primary != null && !primary.isRecycled) {
+                    prewarmNextBubbleForPosition()
                 }
-                cache.prefetchAdjacent(pageIndex)
+                // Warm the pages just outside the current spread.
+                cache.prefetchAdjacent(secondaryPage ?: base)
             }
+        }
+    }
+
+    /** Warms the cutout of the next bubble in the current page or spread. */
+    private fun prewarmNextBubbleForPosition() {
+        if (!_bubbleZoomEnabled.value) return
+        val cache = pageCache ?: return
+        val pages = if (_readingMode.value == ReadingMode.PAGED) {
+            currentPagedPages()
+        } else {
+            listOf(_currentPage.value)
+        }
+        val bubbles = if (pages.size > 1) {
+            bubblesForPages(pages)
+        } else {
+            bubblesByPage.value[pages.first()] ?: emptyList()
+        }
+        val nextBubble = bubbles.getOrNull(_activeBubbleIndex.value + 1) ?: return
+        val bitmap = when (nextBubble.pageIndex) {
+            _loadedPageBitmap.value?.pageIndex -> _loadedPageBitmap.value?.bitmap
+            _secondaryPageBitmap.value?.pageIndex -> _secondaryPageBitmap.value?.bitmap
+            else -> null
+        } ?: return
+        if (!bitmap.isRecycled) {
+            cache.prewarmBubbleCutout(bitmap, nextBubble)
         }
     }
 
@@ -588,6 +820,8 @@ class ReaderViewModel(
 
     companion object {
         private const val CHAPTER_SCAN_PREFS = "chapter_scan_versions"
+        private const val READER_PREFS = "reader_display_prefs"
+        private const val KEY_TWO_PAGE_SPREAD = "two_page_spread_enabled"
         const val MIN_MAGNIFICATION: Float = 1.4f
         const val MAX_MAGNIFICATION: Float = 3.5f
         const val DEFAULT_MAGNIFICATION: Float = 3.5f

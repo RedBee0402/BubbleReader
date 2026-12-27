@@ -109,6 +109,7 @@ import com.bubblereader.data.model.ProcessingStatus
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
 import com.bubblereader.data.repository.ModelUiState
+import com.bubblereader.ui.FoldLayoutPolicy
 import com.bubblereader.ui.theme.Spacing
 import com.bubblereader.ui.theme.monoLabelStyle
 import com.bubblereader.ui.theme.monoSmallStyle
@@ -194,8 +195,14 @@ fun LibraryScreen(
         ComicRunGrouper.pickContinueReading(shelfEntries)
     }
 
-    val selectedDetailComic = remember(filteredComics, shelfEntries, selectedComicIdForDetail) {
+    val selectedDetailComic = remember(
+        filteredComics,
+        shelfEntries,
+        selectedComicIdForDetail,
+        continueReadingComic
+    ) {
         filteredComics.firstOrNull { it.id == selectedComicIdForDetail }
+            ?: continueReadingComic
             ?: when (val entry = shelfEntries.firstOrNull()) {
                 null -> null
                 is LibraryShelfEntry.Single -> entry.comic
@@ -321,14 +328,17 @@ fun LibraryScreen(
                     end = innerPadding.calculateEndPadding(layoutDirection)
                 )
         ) {
-            val isExpanded = maxWidth >= 840.dp
-            val isMedium = maxWidth >= 600.dp
-            val sideMargin = if (isMedium) Spacing.xl else Spacing.l
-            val gridColumns = when {
-                maxWidth >= 1200.dp -> 4
-                isExpanded || isMedium -> 3
-                else -> 2
+            val isTwoPane = FoldLayoutPolicy.isTwoPaneLibrary(maxWidth.value, maxHeight.value)
+            val paneMargin = if (maxWidth >= 1100.dp) Spacing.xl else Spacing.l
+            val singlePaneMargin = if (maxWidth >= 600.dp) Spacing.xl else Spacing.l
+            val gridColumns = if (isTwoPane) {
+                // Each pane gets exactly half the window, matching the vertical hinge of the Fold 8.
+                FoldLayoutPolicy.libraryGridColumns((maxWidth / 2f - paneMargin * 2f).value)
+            } else {
+                FoldLayoutPolicy.libraryGridColumns((maxWidth - singlePaneMargin * 2f).value)
             }
+            val compactDetailPane = isTwoPane &&
+                FoldLayoutPolicy.shouldUseCompactDetailPane(maxHeight.value)
 
             if (comics.isEmpty()) {
                 EmptyLibraryPlaceholder(
@@ -336,7 +346,7 @@ fun LibraryScreen(
                     bottomInset = bottomInset,
                     modifier = Modifier.fillMaxSize()
                 )
-            } else if (isExpanded) {
+            } else if (isTwoPane) {
                 val toggleRunExpanded: (String) -> Unit = remember {
                     { runKey ->
                         expandedRunKeys = if (runKey in expandedRunKeys) {
@@ -347,10 +357,7 @@ fun LibraryScreen(
                     }
                 }
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = sideMargin),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xl)
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     ComicShelfGrid(
                         entries = shelfEntries,
@@ -361,10 +368,10 @@ fun LibraryScreen(
                         selectedFilter = selectedFilter,
                         onSelectFilter = { selectedFilter = it },
                         columns = gridColumns,
-                        sideMargin = 0.dp,
+                        sideMargin = paneMargin,
                         bottomContentPadding = scrollableBottomPadding,
                         gridState = gridState,
-                        selectedComicId = selectedDetailComic?.id,
+                        selectedComicId = selectedComicIdForDetail,
                         onComicClick = { comic -> selectedComicIdForDetail = comic.id },
                         onToggleRunExpanded = toggleRunExpanded,
                         onRunLongClick = { run -> selectedRunKeyForSheet = run.runKey },
@@ -380,6 +387,7 @@ fun LibraryScreen(
                         comic = selectedDetailComic,
                         queuePosition = selectedDetailComic?.let { queuePositions[it.id] },
                         bottomContentPadding = scrollableBottomPadding,
+                        compact = compactDetailPane,
                         onRead = { comic -> onOpenComic(comic.id) },
                         onToggleCompleted = { comic -> viewModel.toggleComicCompleted(comic) },
                         onToggleReadingMode = { comic -> viewModel.toggleReadingMode(comic) },
@@ -387,9 +395,13 @@ fun LibraryScreen(
                         onReindex = { comic -> viewModel.reindexComic(comic.id) },
                         onDelete = { comic -> comicIdPendingDelete = comic.id },
                         modifier = Modifier
-                            .width(360.dp)
+                            .weight(1f)
                             .fillMaxHeight()
-                            .padding(top = Spacing.m)
+                            .padding(
+                                top = Spacing.m,
+                                start = paneMargin,
+                                end = paneMargin
+                            )
                     )
                 }
             } else {
@@ -402,7 +414,7 @@ fun LibraryScreen(
                     selectedFilter = selectedFilter,
                     onSelectFilter = { selectedFilter = it },
                     columns = gridColumns,
-                    sideMargin = sideMargin,
+                    sideMargin = singlePaneMargin,
                     bottomContentPadding = scrollableBottomPadding,
                     gridState = gridState,
                     selectedComicId = null,
@@ -1590,6 +1602,7 @@ private fun ExpandedComicDetailPane(
     onToggleDirection: (ComicEntity) -> Unit,
     onReindex: (ComicEntity) -> Unit,
     onDelete: (ComicEntity) -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -1613,72 +1626,158 @@ private fun ExpandedComicDetailPane(
                 )
             }
         } else {
+            val contentPadding = if (compact) Spacing.l else Spacing.xl
+            val sectionSpacing = if (compact) Spacing.m else Spacing.l
+            val modeLabel = if (comic.readingMode == ReadingMode.WEBTOON) "WEBTOON" else "PAGED"
+            val completedTag = if (comic.isCompleted) " • COMPLETED" else ""
+            val metaText = "${comic.pageCount} pages • ${comic.format} • " +
+                "${comic.readingDirection.name} • $modeLabel$completedTag"
+            val readLabel = when {
+                comic.isCompleted -> "Read again"
+                comic.lastReadPage > 0 -> "Resume reading"
+                else -> "Open reader"
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(
-                        start = Spacing.xl,
-                        top = Spacing.xl,
-                        end = Spacing.xl,
+                        start = contentPadding,
+                        top = contentPadding,
+                        end = contentPadding,
                         bottom = bottomContentPadding
                     ),
-                verticalArrangement = Arrangement.spacedBy(Spacing.l)
+                verticalArrangement = Arrangement.spacedBy(sectionSpacing)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.75f)
-                        .clip(MaterialTheme.shapes.large)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                ) {
-                    ComicCoverArt(
-                        comic = comic,
-                        grayscale = comic.isCompleted
-                    )
-                    if (comic.isCompleted) {
-                        Surface(
+                if (compact) {
+                    // Short, wide foldable windows: keep the cover compact and the primary
+                    // action beside it instead of pushing every button below a huge poster.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.l),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(Spacing.m),
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                .width(124.dp)
+                                .aspectRatio(0.74f)
+                                .clip(MaterialTheme.shapes.large)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(
-                                    horizontal = Spacing.s,
-                                    vertical = Spacing.xs
-                                ),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                            ComicCoverArt(
+                                comic = comic,
+                                grayscale = comic.isCompleted
+                            )
+                            if (comic.isCompleted) {
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(Spacing.xs),
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Completed",
+                                        modifier = Modifier
+                                            .padding(Spacing.xs)
+                                            .size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.s)
+                        ) {
+                            Text(
+                                text = comic.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = metaText,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = monoSmallStyle(),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Button(
+                                onClick = { onRead(comic) },
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = comic.processingStatus == ProcessingStatus.READY,
+                                contentPadding = PaddingValues(
+                                    horizontal = Spacing.m,
+                                    vertical = Spacing.s
+                                )
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Completed",
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Text(
-                                    text = "Completed",
-                                    style = MaterialTheme.typography.labelMediumEmphasized
-                                )
+                                Spacer(Modifier.width(Spacing.s))
+                                Text(readLabel)
                             }
                         }
                     }
-                }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(0.75f)
+                            .clip(MaterialTheme.shapes.large)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    ) {
+                        ComicCoverArt(
+                            comic = comic,
+                            grayscale = comic.isCompleted
+                        )
+                        if (comic.isCompleted) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(Spacing.m),
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        horizontal = Spacing.s,
+                                        vertical = Spacing.xs
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Completed",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Completed",
+                                        style = MaterialTheme.typography.labelMediumEmphasized
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                    Text(
-                        text = comic.title,
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                    val modeLabel = if (comic.readingMode == ReadingMode.WEBTOON) "WEBTOON" else "PAGED"
-                    val completedTag = if (comic.isCompleted) " • COMPLETED" else ""
-                    Text(
-                        text = "${comic.pageCount} pages • ${comic.format} • ${comic.readingDirection.name} • $modeLabel$completedTag",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = monoLabelStyle()
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        Text(
+                            text = comic.title,
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                        Text(
+                            text = metaText,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = monoLabelStyle()
+                        )
+                    }
                 }
 
                 if (comic.processingStatus == ProcessingStatus.PROCESSING && comic.pageCount > 0) {
@@ -1749,25 +1848,21 @@ private fun ExpandedComicDetailPane(
                     }
                 }
 
-                Button(
-                    onClick = { onRead(comic) },
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = comic.processingStatus == ProcessingStatus.READY
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(Spacing.s))
-                    Text(
-                        when {
-                            comic.isCompleted -> "Read again"
-                            comic.lastReadPage > 0 -> "Resume reading"
-                            else -> "Open reader"
-                        }
-                    )
+                if (!compact) {
+                    Button(
+                        onClick = { onRead(comic) },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = comic.processingStatus == ProcessingStatus.READY
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(Spacing.s))
+                        Text(readLabel)
+                    }
                 }
 
                 FilledTonalButton(

@@ -11,6 +11,7 @@
     <application
         android:name=".BubbleReaderApplication"
         android:allowBackup="true"
+        android:resizeableActivity="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -38,6 +39,8 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:theme="@style/Theme.BubbleReader"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

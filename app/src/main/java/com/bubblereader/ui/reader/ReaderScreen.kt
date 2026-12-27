@@ -3,6 +3,7 @@ package com.bubblereader.ui.reader
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -10,7 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -107,14 +108,18 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -123,6 +128,7 @@ import com.bubblereader.VolumeKeyListener
 import com.bubblereader.data.db.ChapterEntity
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
+import com.bubblereader.ui.FoldLayoutPolicy
 import com.bubblereader.ui.theme.Spacing
 import com.bubblereader.ui.theme.monoLabelStyle
 import com.bubblereader.ui.theme.monoSmallStyle
@@ -166,14 +172,54 @@ fun ReaderScreen(
     val preferredMagnification by viewModel.preferredMagnification.collectAsStateWithLifecycle()
     val hudVisible by viewModel.hudVisible.collectAsStateWithLifecycle()
     val loadedPageBitmap by viewModel.loadedPageBitmap.collectAsStateWithLifecycle()
+    val secondaryPageBitmap by viewModel.secondaryPageBitmap.collectAsStateWithLifecycle()
+    val spreadActiveFromViewModel by viewModel.spreadActive.collectAsStateWithLifecycle()
+    val twoPageSpreadEnabled by viewModel.twoPageSpreadEnabled.collectAsStateWithLifecycle()
     val pageEdgeColors by viewModel.pageEdgeColors.collectAsStateWithLifecycle()
     val isPageLoading by viewModel.isPageLoading.collectAsStateWithLifecycle()
     val loadError by viewModel.loadError.collectAsStateWithLifecycle()
 
     var showChaptersSheet by rememberSaveable { mutableStateOf(false) }
 
+    // Window metrics follow the app window, so this also works in split-screen and desktop mode.
+    val configuration = LocalConfiguration.current
+    val windowInfo = LocalWindowInfo.current
+    val density = LocalDensity.current
+    val containerSize = windowInfo.containerSize
+    val windowWidthDp = if (containerSize.width > 0 && containerSize.height > 0) {
+        with(density) { containerSize.width.toDp() }
+    } else {
+        configuration.screenWidthDp.dp
+    }
+    val windowHeightDp = if (containerSize.width > 0 && containerSize.height > 0) {
+        with(density) { containerSize.height.toDp() }
+    } else {
+        configuration.screenHeightDp.dp
+    }
+    val wideLandscape = FoldLayoutPolicy.isWideLandscape(windowWidthDp.value, windowHeightDp.value)
+    val totalPagesForLayout = maxOf(
+        viewModel.totalPageCount(),
+        comic?.pageCount ?: 0,
+        pageDimensionsByPage.size,
+    )
+    val shouldUseSpread = readingMode == ReadingMode.PAGED &&
+        twoPageSpreadEnabled &&
+        wideLandscape &&
+        totalPagesForLayout > 1
+    LaunchedEffect(shouldUseSpread) {
+        viewModel.setSpreadActive(shouldUseSpread)
+    }
+    val spreadActive = spreadActiveFromViewModel && readingMode == ReadingMode.PAGED
+    val visiblePages = if (spreadActive) {
+        FoldLayoutPolicy.spreadPages(currentPage, totalPagesForLayout.coerceAtLeast(1), spreadActive = true)
+    } else {
+        listOf(currentPage)
+    }
+
     val readingDirection = comic?.readingDirection ?: ReadingDirection.LTR
-    val pageBubbles = bubblesByPage[currentPage] ?: emptyList()
+    val visibleBubbles = remember(visiblePages, bubblesByPage) {
+        visiblePages.flatMap { pageIndex -> bubblesByPage[pageIndex] ?: emptyList() }
+    }
     val activeChapter = remember(chapters, currentPage) {
         if (chapters.size < 2) {
             null
@@ -183,8 +229,8 @@ fun ReaderScreen(
                 ?: chapters.firstOrNull()
         }
     }
-    val activeBubble = if (bubbleZoomEnabled && activeBubbleIndex in pageBubbles.indices) {
-        pageBubbles[activeBubbleIndex]
+    val activeBubble = if (bubbleZoomEnabled && activeBubbleIndex in visibleBubbles.indices) {
+        visibleBubbles[activeBubbleIndex]
     } else {
         null
     }
@@ -358,6 +404,13 @@ fun ReaderScreen(
             },
     ) {
         val rootMaxHeight = maxHeight
+        // On the unfolded Fold 8 inner display, park HUD surfaces on the end half so the
+        // crease/hinge stays clear. Narrow cover-screen windows keep the centered HUD.
+        val hudMaxWidth = if (wideLandscape) {
+            ((maxWidth - Spacing.xl * 2f) / 2f).coerceIn(300.dp, 600.dp)
+        } else {
+            600.dp
+        }
 
         if (loadError != null) {
             Box(
@@ -449,6 +502,8 @@ fun ReaderScreen(
                 val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                 val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                 val bubbleHitSlopPx = with(density) { 12.dp.toPx() }
+                val hingeGapPx = with(density) { 10.dp.toPx() }
+                val overlayHingeGuardPx = hingeGapPx / 2f + with(density) { 8.dp.toPx() }
                 val safeDrawingPadding = WindowInsets.safeDrawing.asPaddingValues()
                 val safeTopPx = maxOf(
                     viewportH * 0.04f,
@@ -459,51 +514,141 @@ fun ReaderScreen(
                     with(density) { (safeDrawingPadding.calculateBottomPadding() + 12.dp).toPx() },
                 )
 
-                val loaded = loadedPageBitmap
-                val pageBmp = loaded?.bitmap
-                val isCurrentPageBitmap = loaded != null && loaded.pageIndex == currentPage
-                val hasValidPage = pageBmp != null &&
-                    !pageBmp.isRecycled &&
-                    pageBmp.width > 0 &&
-                    pageBmp.height > 0
-                val hasCurrentPageBitmap = hasValidPage && isCurrentPageBitmap
-
-                val fitScale = if (hasValidPage) {
-                    min(viewportW / pageBmp!!.width.toFloat(), viewportH / pageBmp.height.toFloat())
-                } else {
-                    1f
+                fun fitPageInRect(
+                    pageIndex: Int,
+                    bitmap: Bitmap,
+                    rectLeft: Float,
+                    rectTop: Float,
+                    rectWidth: Float,
+                    rectHeight: Float,
+                ): PagedPageLayout {
+                    val fit = min(
+                        rectWidth.coerceAtLeast(1f) / bitmap.width.toFloat(),
+                        rectHeight.coerceAtLeast(1f) / bitmap.height.toFloat(),
+                    )
+                    val drawnWidth = bitmap.width * fit
+                    val drawnHeight = bitmap.height * fit
+                    return PagedPageLayout(
+                        pageIndex = pageIndex,
+                        bitmap = bitmap,
+                        left = rectLeft + (rectWidth - drawnWidth) / 2f,
+                        top = rectTop + (rectHeight - drawnHeight) / 2f,
+                        width = drawnWidth,
+                        height = drawnHeight,
+                    )
                 }
-                val drawnW = if (hasValidPage) pageBmp!!.width * fitScale else viewportW
-                val drawnH = if (hasValidPage) pageBmp!!.height * fitScale else viewportH
-                val pageLeft = (viewportW - drawnW) / 2f
-                val pageTop = (viewportH - drawnH) / 2f
 
-                val latestHasCurrentPageBitmap by rememberUpdatedState(hasCurrentPageBitmap)
-                val latestPageLeft by rememberUpdatedState(pageLeft)
-                val latestPageTop by rememberUpdatedState(pageTop)
-                val latestDrawnW by rememberUpdatedState(drawnW)
-                val latestDrawnH by rememberUpdatedState(drawnH)
-                val latestViewportW by rememberUpdatedState(viewportW)
-                val latestViewportH by rememberUpdatedState(viewportH)
-                val latestPageBubbles by rememberUpdatedState(pageBubbles)
+                val expectSecondaryPage = spreadActive && currentPage + 1 < totalPagesForLayout
+                val primaryBmp = loadedPageBitmap
+                    ?.takeIf { it.pageIndex == currentPage && it.bitmap.isUsablePageBitmap() }
+                    ?.bitmap
+                val secondaryBmp = if (expectSecondaryPage) {
+                    secondaryPageBitmap
+                        ?.takeIf { it.pageIndex == currentPage + 1 && it.bitmap.isUsablePageBitmap() }
+                        ?.bitmap
+                } else {
+                    null
+                }
+                // While a spread loads, reveal both pages together. If the second page fails
+                // to decode, fall back to the primary page in the normal single-page layout.
+                val pagesReady = primaryBmp != null &&
+                    (!expectSecondaryPage || secondaryBmp != null || !isPageLoading)
+                val showSpreadLayout = pagesReady && expectSecondaryPage && secondaryBmp != null
+
+                val pageLayouts = when {
+                    !pagesReady -> emptyList()
+                    showSpreadLayout -> {
+                        val splitX = viewportW / 2f
+                        val leftRectWidth = (splitX - hingeGapPx / 2f).coerceAtLeast(1f)
+                        val rightRectLeft = splitX + hingeGapPx / 2f
+                        val rightRectWidth = (viewportW - rightRectLeft).coerceAtLeast(1f)
+                        val firstPageOnRight = readingDirection == ReadingDirection.RTL
+                        val primaryLeft = if (firstPageOnRight) rightRectLeft else 0f
+                        val primaryRectWidth = if (firstPageOnRight) rightRectWidth else leftRectWidth
+                        val secondaryLeft = if (firstPageOnRight) 0f else rightRectLeft
+                        val secondaryRectWidth = if (firstPageOnRight) leftRectWidth else rightRectWidth
+                        listOf(
+                            fitPageInRect(
+                                pageIndex = currentPage,
+                                bitmap = primaryBmp,
+                                rectLeft = primaryLeft,
+                                rectTop = 0f,
+                                rectWidth = primaryRectWidth,
+                                rectHeight = viewportH,
+                            ),
+                            fitPageInRect(
+                                pageIndex = currentPage + 1,
+                                bitmap = secondaryBmp,
+                                rectLeft = secondaryLeft,
+                                rectTop = 0f,
+                                rectWidth = secondaryRectWidth,
+                                rectHeight = viewportH,
+                            ),
+                        )
+                    }
+                    else -> listOf(
+                        fitPageInRect(
+                            pageIndex = currentPage,
+                            bitmap = primaryBmp,
+                            rectLeft = 0f,
+                            rectTop = 0f,
+                            rectWidth = viewportW,
+                            rectHeight = viewportH,
+                        )
+                    )
+                }
+                val activePageLayout = activeBubble?.let { bubble ->
+                    pageLayouts.firstOrNull { it.pageIndex == bubble.pageIndex }
+                }
+
+                // In spread mode, keep the pop-out bubble on its own half of the fold.
+                val activeOverlayViewport = if (showSpreadLayout && activePageLayout != null) {
+                    val splitX = viewportW / 2f
+                    val activeOnLeftHalf = activePageLayout.left + activePageLayout.width / 2f <= splitX
+                    if (activeOnLeftHalf) {
+                        ReaderOverlayViewport(
+                            left = 0f,
+                            width = (splitX - overlayHingeGuardPx).coerceAtLeast(viewportW * 0.3f),
+                        )
+                    } else {
+                        ReaderOverlayViewport(
+                            left = splitX + overlayHingeGuardPx,
+                            width = (viewportW - splitX - overlayHingeGuardPx).coerceAtLeast(viewportW * 0.3f),
+                        )
+                    }
+                } else {
+                    ReaderOverlayViewport(left = 0f, width = viewportW)
+                }
+
+                val primaryLayoutForGradient = pageLayouts.firstOrNull { it.pageIndex == currentPage }
+                    ?: pageLayouts.firstOrNull()
+                val topStop = if (primaryLayoutForGradient == null || primaryLayoutForGradient.top <= 1f) {
+                    0f
+                } else {
+                    (primaryLayoutForGradient.top / viewportH + 0.01f).coerceIn(0.01f, 0.49f)
+                }
+                val bottomStop = if (
+                    primaryLayoutForGradient == null ||
+                    primaryLayoutForGradient.top + primaryLayoutForGradient.height >= viewportH - 1f
+                ) {
+                    1f
+                } else {
+                    ((primaryLayoutForGradient.top + primaryLayoutForGradient.height) / viewportH - 0.01f)
+                        .coerceIn(0.51f, 0.99f)
+                }
+
+                val latestPageLayouts by rememberUpdatedState(pageLayouts)
+                val latestShowSpreadLayout by rememberUpdatedState(showSpreadLayout)
+                val latestBubblesByPage by rememberUpdatedState(bubblesByPage)
                 val latestActiveBubble by rememberUpdatedState(activeBubble)
-                val latestActiveBubbleIndex by rememberUpdatedState(activeBubbleIndex)
+                val latestActivePageLayout by rememberUpdatedState(activePageLayout)
+                val latestOverlayViewport by rememberUpdatedState(activeOverlayViewport)
+                val latestViewportH by rememberUpdatedState(viewportH)
                 val latestBubbleZoomEnabled by rememberUpdatedState(bubbleZoomEnabled)
                 val latestPreferredMagnification by rememberUpdatedState(preferredMagnification)
                 val latestReadingDirection by rememberUpdatedState(readingDirection)
                 val latestSafeTopPx by rememberUpdatedState(safeTopPx)
                 val latestSafeBottomPx by rememberUpdatedState(safeBottomPx)
-
-                val topStop = if (!hasValidPage || pageTop <= 1f) {
-                    0f
-                } else {
-                    (pageTop / viewportH + 0.01f).coerceIn(0.01f, 0.49f)
-                }
-                val bottomStop = if (!hasValidPage || pageTop + drawnH >= viewportH - 1f) {
-                    1f
-                } else {
-                    ((pageTop + drawnH) / viewportH - 0.01f).coerceIn(0.51f, 0.99f)
-                }
 
                 Box(
                     modifier = Modifier
@@ -522,17 +667,24 @@ fun ReaderScreen(
                             detectTapGestures(
                                 onTap = { offset ->
                                     val currentActive = latestActiveBubble
-                                    if (currentActive != null && latestHasCurrentPageBitmap) {
+                                    val currentActiveLayout = latestActivePageLayout
+                                    if (currentActive != null && currentActiveLayout != null) {
+                                        val overlayViewport = latestOverlayViewport
                                         val overlayBounds = computeBubbleZoomOverlayBounds(
-                                            origLeft = latestPageLeft + currentActive.normLeft * latestDrawnW,
-                                            origTop = latestPageTop + currentActive.normTop * latestDrawnH,
-                                            origWidth = (currentActive.normRight - currentActive.normLeft) * latestDrawnW,
-                                            origHeight = (currentActive.normBottom - currentActive.normTop) * latestDrawnH,
-                                            viewportWidth = latestViewportW,
+                                            origLeft = currentActiveLayout.left +
+                                                currentActive.normLeft * currentActiveLayout.width,
+                                            origTop = currentActiveLayout.top +
+                                                currentActive.normTop * currentActiveLayout.height,
+                                            origWidth = (currentActive.normRight - currentActive.normLeft) *
+                                                currentActiveLayout.width,
+                                            origHeight = (currentActive.normBottom - currentActive.normTop) *
+                                                currentActiveLayout.height,
+                                            viewportWidth = overlayViewport.width,
                                             viewportHeight = latestViewportH,
                                             preferredMagnification = latestPreferredMagnification,
                                             safeTopPx = latestSafeTopPx,
                                             safeBottomPx = latestSafeBottomPx,
+                                            viewportLeft = overlayViewport.left,
                                         )
                                         val tappedInsideOverlay =
                                             offset.x in overlayBounds.left..(overlayBounds.left + overlayBounds.width) &&
@@ -543,54 +695,84 @@ fun ReaderScreen(
                                         }
                                     }
 
-                                    if (
-                                        latestBubbleZoomEnabled &&
-                                        latestHasCurrentPageBitmap &&
-                                        latestPageBubbles.isNotEmpty() &&
-                                        offset.x in latestPageLeft..(latestPageLeft + latestDrawnW) &&
-                                        offset.y in latestPageTop..(latestPageTop + latestDrawnH)
-                                    ) {
-                                        val normX = ((offset.x - latestPageLeft) / latestDrawnW).coerceIn(0f, 1f)
-                                        val normY = ((offset.y - latestPageTop) / latestDrawnH).coerceIn(0f, 1f)
-                                        val tappedIdx = WebtoonStripPlanner.findTappedBubble(
-                                            bubbles = latestPageBubbles,
-                                            tapNormX = normX,
-                                            tapNormY = normY,
-                                            hitSlopNormX = (bubbleHitSlopPx / latestDrawnW).coerceIn(0f, 0.25f),
-                                            hitSlopNormY = (bubbleHitSlopPx / latestDrawnH).coerceIn(0f, 0.25f),
-                                            pageAspectRatio = (latestDrawnW / latestDrawnH).coerceIn(0.05f, 20f),
-                                        )
-                                        if (tappedIdx != null) {
-                                            if (tappedIdx == latestActiveBubbleIndex) {
-                                                viewModel.dismissActiveBubble()
-                                            } else {
-                                                viewModel.focusBubble(tappedIdx)
+                                    if (latestBubbleZoomEnabled) {
+                                        val hitLayout = latestPageLayouts.lastOrNull { layout ->
+                                            offset.x in layout.left..(layout.left + layout.width) &&
+                                                offset.y in layout.top..(layout.top + layout.height)
+                                        }
+                                        if (hitLayout != null) {
+                                            val pageBubbles = latestBubblesByPage[hitLayout.pageIndex]
+                                                ?: emptyList()
+                                            if (pageBubbles.isNotEmpty()) {
+                                                val normX = ((offset.x - hitLayout.left) / hitLayout.width)
+                                                    .coerceIn(0f, 1f)
+                                                val normY = ((offset.y - hitLayout.top) / hitLayout.height)
+                                                    .coerceIn(0f, 1f)
+                                                val tappedIdx = WebtoonStripPlanner.findTappedBubble(
+                                                    bubbles = pageBubbles,
+                                                    tapNormX = normX,
+                                                    tapNormY = normY,
+                                                    hitSlopNormX = (bubbleHitSlopPx / hitLayout.width)
+                                                        .coerceIn(0f, 0.25f),
+                                                    hitSlopNormY = (bubbleHitSlopPx / hitLayout.height)
+                                                        .coerceIn(0f, 0.25f),
+                                                    pageAspectRatio = (hitLayout.width / hitLayout.height)
+                                                        .coerceIn(0.05f, 20f),
+                                                )
+                                                if (tappedIdx != null) {
+                                                    viewModel.focusBubbleOnPage(hitLayout.pageIndex, tappedIdx)
+                                                    return@detectTapGestures
+                                                }
                                             }
-                                            return@detectTapGestures
                                         }
                                     }
 
                                     val isRtl = latestReadingDirection == ReadingDirection.RTL
                                     val width = size.width.toFloat().coerceAtLeast(1f)
                                     val fractionX = offset.x / width
-                                    when {
-                                        fractionX < 0.35f -> if (isRtl) {
-                                            viewModel.stepForward()
-                                        } else {
-                                            viewModel.stepBackward()
-                                        }
-
-                                        fractionX > 0.65f -> if (isRtl) {
-                                            viewModel.stepBackward()
-                                        } else {
-                                            viewModel.stepForward()
-                                        }
-
-                                        else -> {
-                                            if (currentActive != null) {
-                                                viewModel.dismissActiveBubble()
+                                    if (latestShowSpreadLayout) {
+                                        // Each half turns pages; a narrow band around the hinge toggles the HUD.
+                                        when {
+                                            fractionX < 0.46f -> if (isRtl) {
+                                                viewModel.stepForward()
                                             } else {
-                                                viewModel.toggleHud()
+                                                viewModel.stepBackward()
+                                            }
+
+                                            fractionX > 0.54f -> if (isRtl) {
+                                                viewModel.stepBackward()
+                                            } else {
+                                                viewModel.stepForward()
+                                            }
+
+                                            else -> {
+                                                if (currentActive != null) {
+                                                    viewModel.dismissActiveBubble()
+                                                } else {
+                                                    viewModel.toggleHud()
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        when {
+                                            fractionX < 0.35f -> if (isRtl) {
+                                                viewModel.stepForward()
+                                            } else {
+                                                viewModel.stepBackward()
+                                            }
+
+                                            fractionX > 0.65f -> if (isRtl) {
+                                                viewModel.stepBackward()
+                                            } else {
+                                                viewModel.stepForward()
+                                            }
+
+                                            else -> {
+                                                if (currentActive != null) {
+                                                    viewModel.dismissActiveBubble()
+                                                } else {
+                                                    viewModel.toggleHud()
+                                                }
                                             }
                                         }
                                     }
@@ -599,36 +781,56 @@ fun ReaderScreen(
                         },
                 )
 
-                if (hasValidPage) {
-                    val bmp = pageBmp!!
-                    val pageImage = remember(bmp) { bmp.asImageBitmap() }
-                    Image(
-                        bitmap = pageImage,
-                        contentDescription = "Page ${currentPage + 1}",
-                        contentScale = ContentScale.Fit,
-                        filterQuality = FilterQuality.Medium,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    if (activeBubble != null && hasCurrentPageBitmap) {
+                if (pageLayouts.isNotEmpty()) {
+                    val pageDescription = pageLayouts.joinToString(", ") { "Page ${it.pageIndex + 1}" }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .semantics { contentDescription = pageDescription },
+                    ) {
+                        pageLayouts.forEach { layout ->
+                            drawImage(
+                                image = layout.bitmap.asImageBitmap(),
+                                srcOffset = IntOffset.Zero,
+                                srcSize = IntSize(layout.bitmap.width, layout.bitmap.height),
+                                dstOffset = IntOffset(
+                                    layout.left.roundToInt(),
+                                    layout.top.roundToInt(),
+                                ),
+                                dstSize = IntSize(
+                                    layout.width.roundToInt().coerceAtLeast(1),
+                                    layout.height.roundToInt().coerceAtLeast(1),
+                                ),
+                                filterQuality = FilterQuality.Medium,
+                            )
+                        }
+                    }
+                    val overlayedLayout = activePageLayout
+                    if (activeBubble != null && overlayedLayout != null) {
                         BubbleZoomOverlay(
-                            pageBitmap = bmp,
+                            pageBitmap = overlayedLayout.bitmap,
                             activeBubble = activeBubble,
-                            origLeft = pageLeft + activeBubble.normLeft * drawnW,
-                            origTop = pageTop + activeBubble.normTop * drawnH,
-                            origWidth = (activeBubble.normRight - activeBubble.normLeft) * drawnW,
-                            origHeight = (activeBubble.normBottom - activeBubble.normTop) * drawnH,
-                            viewportWidth = viewportW,
+                            origLeft = overlayedLayout.left +
+                                activeBubble.normLeft * overlayedLayout.width,
+                            origTop = overlayedLayout.top +
+                                activeBubble.normTop * overlayedLayout.height,
+                            origWidth = (activeBubble.normRight - activeBubble.normLeft) *
+                                overlayedLayout.width,
+                            origHeight = (activeBubble.normBottom - activeBubble.normTop) *
+                                overlayedLayout.height,
+                            viewportWidth = activeOverlayViewport.width,
                             viewportHeight = viewportH,
                             preferredMagnification = preferredMagnification,
                             getCachedCutout = { bubbleId -> viewModel.getCachedBubbleCutout(bubbleId) },
                             extractCutout = { bitmap, bubble -> viewModel.getOrExtractBubbleCutout(bitmap, bubble) },
                             safeTopPx = safeTopPx,
                             safeBottomPx = safeBottomPx,
+                            viewportLeft = activeOverlayViewport.left,
                         )
                     }
                 }
 
-                if (isPageLoading && pageBmp == null) {
+                if (isPageLoading && pageLayouts.isEmpty()) {
                     ContainedLoadingIndicator(
                         modifier = Modifier.align(Alignment.Center),
                     )
@@ -643,20 +845,20 @@ fun ReaderScreen(
             exit = fadeOut(motionScheme.fastEffectsSpec()) +
                 slideOutVertically(motionScheme.defaultSpatialSpec()) { -it },
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .align(if (wideLandscape) Alignment.TopEnd else Alignment.TopCenter)
                 .statusBarsPadding()
                 .displayCutoutPadding()
                 .padding(horizontal = Spacing.l, vertical = Spacing.m),
         ) {
             val activeComic = comic
-            val totalPages = viewModel.totalPageCount().coerceAtLeast(1)
+            val totalPages = totalPagesForLayout.coerceAtLeast(1)
             Surface(
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 shadowElevation = 6.dp,
                 modifier = Modifier
-                    .widthIn(max = 600.dp)
+                    .widthIn(max = hudMaxWidth)
                     .fillMaxWidth(),
             ) {
                 Row(
@@ -683,19 +885,24 @@ fun ReaderScreen(
                         )
                         val chapterTag = activeChapter?.let { "${it.title} • " } ?: ""
                         val modeTag = if (readingMode == ReadingMode.WEBTOON) " • Webtoon" else ""
-                        val bubbleText = if (bubbleZoomEnabled && pageBubbles.isNotEmpty()) {
+                        val bubbleText = if (bubbleZoomEnabled && visibleBubbles.isNotEmpty()) {
                             if (activeBubbleIndex >= 0) {
-                                " • Bubble ${activeBubbleIndex + 1}/${pageBubbles.size}"
+                                " • Bubble ${activeBubbleIndex + 1}/${visibleBubbles.size}"
                             } else if (readingMode == ReadingMode.PAGED) {
-                                " • ${pageBubbles.size} bubbles"
+                                " • ${visibleBubbles.size} bubbles"
                             } else {
                                 ""
                             }
                         } else {
                             ""
                         }
+                        val pageLabel = if (spreadActive && currentPage + 1 < totalPagesForLayout) {
+                            "Pages ${currentPage + 1}–${currentPage + 2}/$totalPages"
+                        } else {
+                            "Page ${currentPage + 1}/$totalPages"
+                        }
                         Text(
-                            text = "${chapterTag}Page ${currentPage + 1}/$totalPages$modeTag$bubbleText",
+                            text = "${chapterTag}${pageLabel}${modeTag}${bubbleText}",
                             style = monoSmallStyle(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -751,18 +958,18 @@ fun ReaderScreen(
             exit = fadeOut(motionScheme.fastEffectsSpec()) +
                 slideOutVertically(motionScheme.defaultSpatialSpec()) { it },
             modifier = Modifier
-                .align(Alignment.BottomCenter)
+                .align(if (wideLandscape) Alignment.BottomEnd else Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .padding(horizontal = Spacing.l, vertical = Spacing.m),
         ) {
-            val totalPages = viewModel.totalPageCount().coerceAtLeast(1)
+            val totalPages = totalPagesForLayout.coerceAtLeast(1)
             val maxSettingsCardHeight = (rootMaxHeight - 210.dp).coerceIn(112.dp, 360.dp)
             var sliderPage by remember(currentPage) { mutableFloatStateOf(currentPage.toFloat()) }
 
             Column(
                 modifier = Modifier
-                    .widthIn(max = 600.dp)
+                    .widthIn(max = hudMaxWidth)
                     .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Spacing.m),
@@ -821,6 +1028,45 @@ fun ReaderScreen(
                                 )
                                 Spacer(modifier = Modifier.width(Spacing.s))
                                 Text("Webtoon")
+                            }
+                        }
+
+                        if (readingMode == ReadingMode.PAGED && wideLandscape) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.m),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Two-page spread",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "Side-by-side pages across the fold",
+                                        style = monoSmallStyle(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                ToggleButton(
+                                    checked = twoPageSpreadEnabled,
+                                    onCheckedChange = { checked ->
+                                        viewModel.setTwoPageSpreadEnabled(checked)
+                                    },
+                                    contentPadding = PaddingValues(
+                                        horizontal = Spacing.m,
+                                        vertical = Spacing.xs,
+                                    ),
+                                    modifier = Modifier.semantics { role = Role.Switch },
+                                ) {
+                                    Text(
+                                        text = if (twoPageSpreadEnabled) "On" else "Off",
+                                        style = MaterialTheme.typography.labelMediumEmphasized,
+                                    )
+                                }
                             }
                         }
 
@@ -1337,4 +1583,22 @@ fun ReaderScreen(
             }
         }
     }
+}
+
+private data class PagedPageLayout(
+    val pageIndex: Int,
+    val bitmap: Bitmap,
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+)
+
+private data class ReaderOverlayViewport(
+    val left: Float,
+    val width: Float,
+)
+
+private fun Bitmap.isUsablePageBitmap(): Boolean {
+    return !isRecycled && width > 0 && height > 0
 }

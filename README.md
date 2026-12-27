@@ -7,10 +7,40 @@
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203%20Expressive-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![TensorFlow Lite](https://img.shields.io/badge/TensorFlow%20Lite-On--Device%20AI-FF6F00?style=flat-square&logo=tensorflow&logoColor=white)](https://www.tensorflow.org/lite)
-[![Release](https://img.shields.io/github/v/release/Pyrus01/BubbleReader?style=flat-square&color=blue)](https://github.com/Pyrus01/BubbleReader/releases)
+[![LiteRT](https://img.shields.io/badge/LiteRT-On--Device%20AI-FF6F00?style=flat-square&logo=tensorflow&logoColor=white)](https://ai.google.dev/edge/litert)
+[![Release](https://img.shields.io/github/v/release/RedBee0402/BubbleReader?style=flat-square&color=blue)](https://github.com/RedBee0402/BubbleReader/releases)
+[![Galaxy Z Fold 8](https://img.shields.io/badge/Galaxy%20Z%20Fold%208-Edition-6C5CE7?style=flat-square&logo=samsung&logoColor=white)](#galaxy-z-fold-8-edition)
 
 </div>
+
+> **Galaxy Z Fold 8 Edition (v2.5.0-fold8)** — a community fork of [Pyrus01/BubbleReader](https://github.com/Pyrus01/BubbleReader), rebuilt for the 5.5" 10:16 cover screen and the 7.6" 4:3 inner display of the Galaxy Z Fold 8, with 16 KB page-size compatibility for Android 16/17 devices.
+>
+> **[Download the signed APK](https://github.com/RedBee0402/BubbleReader/releases/latest/download/BubbleReader-2.5.0-fold8.apk)**
+
+---
+
+## Galaxy Z Fold 8 Edition
+
+The Z Fold 8 is a "passport-style" foldable: a compact 454 × 717 dp cover display and an inner 932 × 704 dp (landscape) / 704 × 932 dp (portrait) 4:3 canvas joined by a central hinge. This fork adapts every screen to the *app window*, not just the device, so it also behaves well in split-screen, pop-up view and desktop mode.
+
+| Fold 8 state | Window class | Library | Paged reader | Webtoon reader |
+| :--- | :--- | :--- | :--- | :--- |
+| **Cover display** (folded) | Compact, 454 dp wide | Single pane, 2-column shelf, compact cards | Single page, centered HUD | Edge-to-edge strip, user padding honoured |
+| **Inner portrait** | Medium, 704 dp wide | Single pane, 3-column shelf | Single page | Strip capped at 680 dp for comfortable line length |
+| **Inner landscape** | Expanded, 932 × 704 dp | **Hinge-aligned two-pane**: shelf on the left half, detail on the right half | **Auto two-page spread** across the fold, with a gutter over the crease | Strip capped at 680 dp, wider adaptive margins |
+
+### What was added for the Fold 8
+
+- **Automatic two-page spread in paged mode.** On a wide landscape window the reader pairs pages `1–2`, `3–4`, … across the hinge. Western comics place the first page on the left; manga (RTL) places the first page on the right. The final odd page stays centered as a single page. The setting can be switched off right from the reader HUD (*Two-page spread*). On the cover display or in inner portrait it automatically falls back to single-page reading, and it returns to the spread when you unfold again.
+- **Spread-aware bubble zoom and navigation.** Bubble stepping, tap zones, chapter/page jumps and the pop-out zoom all understand both pages of a spread. The magnified bubble stays on its own half of the screen and is kept clear of the hinge instead of covering both pages. The bubble count in the HUD reflects the whole spread.
+- **Hinge-friendly reader HUD.** On wide landscape windows the top and bottom HUD surfaces move to the end half of the screen (with a narrower width) so the crease and reading area in the other half stay unobstructed. On phone-width windows they remain centered as before.
+- **Two-pane library split along the hinge.** At 840 dp+ in landscape (and on 1100 dp+ large tablets) the library uses a true 50/50 split, so the left shelf and right detail pane sit on different halves of the Fold 8. Column count is derived from the actual pane width (2 columns on each half of the Fold 8, 3–4 on larger tablets), and the *Continue reading* hero remains visible until you explicitly select an issue.
+- **Compact detail pane for short landscape windows.** Instead of a full-width poster pushing actions below the fold, the 704 dp-tall inner landscape screen gets a compact cover + title + primary Read button header, with all secondary actions still reachable underneath.
+- **Webtoon strip width cap + state survival.** The vertical strip is capped at a comfortable 680 dp on wide displays (while keeping the user's 8–24 % side padding on phones), and zoom/pan/list state now survive folding and unfolding.
+- **Seamless fold/unfold continuity.** `MainActivity` handles orientation, screen-size, screen-layout and smallest-screen-size changes without recreation, preserving the reader position, zoom and dialogs while the window animates between screens.
+- **16 KB page-size compatibility.** The bundled TensorFlow Lite 2.16.1 and libarchive 1.1.4 native libraries are only 4 KB aligned and cannot load on 16 KB-page Android 16/17 devices. This fork migrates CPU and GPU inference to **LiteRT 1.4.2** (`com.google.ai.edge.litert:litert`, `litert-gpu`, `litert-gpu-api`), drops the unused TFLite support artifact, and upgrades **libarchive to 1.1.6** for CBR/RAR extraction. All arm64 native libraries in the release APK are verified 16 KB aligned.
+- **Android 16 / API 36 target.** `compileSdk` and `targetSdk` are updated to 36 (edge-to-edge, predictive-back and large-screen resizability compliant) while keeping Android 8.0 (API 26) as the minimum.
+- **Unit-tested layout policy.** `FoldLayoutPolicy` centralises the breakpoint, column, strip-width and spread-pairing decisions, with JVM unit tests covering the Fold 8 cover, inner-portrait and inner-landscape dimensions plus half-viewport bubble-zoom bounds.
 
 ---
 
@@ -39,7 +69,7 @@ Everything runs **100% locally on your device**—no cloud uploads, no accounts,
   - Extracts tight speech-bubble cutouts (`BubbleCutoutExtractor`) and presents them in a smooth, spring-animated floating overlay (`BubbleZoomOverlay`).
   - Navigate bubble-by-bubble with screen taps or **hardware volume keys** (`VolumeKeyController`).
 - **Dual Reading Modes**
-  - **Page-by-Page Mode**: Classic paginated reading with adaptive ambient edge colors sampled from each page (`PageEdgeColorExtractor`).
+  - **Page-by-Page Mode**: Classic paginated reading with adaptive ambient edge colors sampled from each page (`PageEdgeColorExtractor`), plus automatic hinge-aware two-page spreads on wide landscape foldables.
   - **Webtoon Mode**: Continuous vertical strip scrolling (`WebtoonReaderView` + `WebtoonStripPlanner`) with region-based slice decoding, pinch-to-zoom, double-tap zoom, and bubble beat stepping.
 - **Multi-Format Support & Smart Library**
   - Opens **CBZ** (ZIP), **CBR** (RAR4/RAR5 via native `libarchive` with `junrar` & ZIP fallback), and **PDF** (`PdfRenderer`) with natural page sorting.
@@ -90,9 +120,10 @@ app/src/main/
     ├── detection/                      # TFLite & classical detectors, YOLO parser, panel & bubble sorters
     ├── worker/                         # ComicImportManager, BubbleIndexWorker, queue planner
     └── ui/
-        ├── library/                    # LibraryScreen, ComicRunGrouper, import & model dialogs
+        ├── FoldLayoutPolicy.kt         # Window-class, grid, strip-width & spread-pairing rules (unit tested)
+        ├── library/                    # LibraryScreen, hinged two-pane shelf, ComicRunGrouper, dialogs
         ├── navigation/                 # Compose NavHost & routes
-        ├── reader/                     # ReaderScreen, WebtoonReaderView, BubbleZoomOverlay, cutouts & cache
+        ├── reader/                     # ReaderScreen, two-page spread, WebtoonReaderView, BubbleZoomOverlay, cache
         └── theme/                      # Material 3 Expressive theme, typography, spacing
 ```
 
@@ -102,31 +133,38 @@ app/src/main/
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Language & Build** | Kotlin 2.0.21, Gradle 8.9 (KTS), KSP, Android SDK 35 (minSdk 26) |
+| **Language & Build** | Kotlin 2.0.21, Gradle 8.9 (KTS), KSP, Android SDK 36 (compile/target 36, minSdk 26) |
 | **UI & Design** | Jetpack Compose (`1.11.0-beta02`), Material 3 Expressive (`1.5.0-alpha18`), Navigation Compose, Coil |
-| **On-Device ML** | TensorFlow Lite (`2.16.1`), TFLite GPU Delegate, TFLite Support |
+| **On-Device ML** | LiteRT (`1.4.2`: `litert`, `litert-gpu`, `litert-gpu-api`), 16 KB page-size aligned native libraries |
 | **Persistence & Background** | Room (`2.6.1`), WorkManager (`2.10.0`), Kotlin Coroutines & Flow |
-| **Archive & Document Parsing** | `me.zhanghai.android.libarchive`, `junrar`, `java.util.zip`, Android `PdfRenderer` |
+| **Archive & Document Parsing** | `me.zhanghai.android.libarchive` (`1.1.6`, 16 KB aligned), `junrar`, `java.util.zip`, Android `PdfRenderer` |
 
 ---
 
 ## Getting Started
 
 ### Install the APK
-Download the latest signed release APK from the [**GitHub Releases**](https://github.com/Pyrus01/BubbleReader/releases) page and sideload it onto any Android 8.0+ device.
+Download the latest signed Fold 8 Edition APK from the [**GitHub Releases**](https://github.com/RedBee0402/BubbleReader/releases) page and sideload it onto any Android 8.0+ device:
+
+```text
+https://github.com/RedBee0402/BubbleReader/releases/latest/download/BubbleReader-2.5.0-fold8.apk
+```
+
+> The fork APK is signed with its own release key, so Android will ask you to uninstall an upstream `com.bubblereader` build (signed with a different key) before installing this one. Your comics are stored as file references and will need to be re-imported after a signature change.
 
 ### Build from Source
 
 **Prerequisites:**
 - JDK 17
-- Android SDK with Platform 35 & Build Tools 35.0.0
+- Android SDK with Platform 36 (compile/target SDK 36) and Build Tools 35.0.0+
+- On Windows, keep the checkout in an ASCII-only path (for example `C:\src\BubbleReader`); Android Gradle Plugin rejects project paths containing non-ASCII characters by default.
 
 ```bash
-git clone https://github.com/Pyrus01/BubbleReader.git
+git clone https://github.com/RedBee0402/BubbleReader.git
 cd BubbleReader
 
-# Build a debug APK
-./gradlew assembleDebug
+# Build a debug APK and run the JVM unit tests
+./gradlew assembleDebug testDebugUnitTest
 ```
 
 The debug APK will be generated at `app/build/outputs/apk/debug/app-debug.apk`.
@@ -152,6 +190,8 @@ The signed release APK will be generated at `app/build/outputs/apk/release/app-r
 
 ---
 
-## License
+## Credits & License
 
-This project is maintained by [@Pyrus01](https://github.com/Pyrus01).
+Original project and maintenance: [@Pyrus01](https://github.com/Pyrus01) ([Pyrus01/BubbleReader](https://github.com/Pyrus01/BubbleReader)).
+
+Galaxy Z Fold 8 Edition fork maintained by [@RedBee0402](https://github.com/RedBee0402). The upstream repository does not include a license file, so no additional license is asserted by this fork; all original rights remain with their respective authors.

@@ -16,14 +16,15 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.bubblereader"
-    compileSdk = 35
+    compileSdk = 36
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.bubblereader"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 6
-        versionName = "2.4.0"
+        targetSdk = 36
+        versionCode = 7
+        versionName = "2.5.0-fold8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -122,16 +123,19 @@ dependencies {
     // Image loading
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // Comic archives (CBR/RAR + libarchive)
+    // Comic archives (CBR/RAR + libarchive). 1.1.5+ adds 16 KB page-size support.
     implementation("com.github.junrar:junrar:7.5.5")
-    implementation("me.zhanghai.android.libarchive:library:1.1.4")
+    implementation("me.zhanghai.android.libarchive:library:1.1.6")
 
-    // TensorFlow Lite
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")
-    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
-    implementation("org.tensorflow:tensorflow-lite-gpu-api:2.16.1")
-    implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
+    // LiteRT (formerly TensorFlow Lite). 1.4.2+ ships 16 KB page-size aligned
+    // native libraries, required for AI bubble detection on Android 16/17 flagships.
+    implementation("com.google.ai.edge.litert:litert:1.4.2")
+    implementation("com.google.ai.edge.litert:litert-gpu:1.4.2")
+    implementation("com.google.ai.edge.litert:litert-gpu-api:1.4.2")
 
     // On-device OCR for omnibus chapter boundary detection
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // Local JVM unit tests
+    testImplementation("junit:junit:4.13.2")
 }

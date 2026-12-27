@@ -48,6 +48,8 @@ internal fun computeBubbleZoomOverlayBounds(
     preferredMagnification: Float,
     safeTopPx: Float = viewportHeight * 0.09f,
     safeBottomPx: Float = viewportHeight * 0.09f,
+    viewportLeft: Float = 0f,
+    viewportTop: Float = 0f,
 ): ScreenRect {
     val safeOrigW = origWidth.coerceAtLeast(1f)
     val safeOrigH = origHeight.coerceAtLeast(1f)
@@ -61,8 +63,9 @@ internal fun computeBubbleZoomOverlayBounds(
     val targetW = safeOrigW * targetScale
     val targetH = safeOrigH * targetScale
 
-    val origCx = origLeft + safeOrigW / 2f
-    val origCy = origTop + safeOrigH / 2f
+    // Work in the local viewport (the full window, or the active half of a spread).
+    val origCx = (origLeft - viewportLeft) + safeOrigW / 2f
+    val origCy = (origTop - viewportTop) + safeOrigH / 2f
 
     val minCx = targetW / 2f + viewportWidth * 0.04f
     val maxCx = viewportWidth - targetW / 2f - viewportWidth * 0.04f
@@ -74,8 +77,8 @@ internal fun computeBubbleZoomOverlayBounds(
     val targetCy = if (minCy <= maxCy) origCy.coerceIn(minCy, maxCy) else safeCenterY
 
     return ScreenRect(
-        left = targetCx - targetW / 2f,
-        top = targetCy - targetH / 2f,
+        left = viewportLeft + targetCx - targetW / 2f,
+        top = viewportTop + targetCy - targetH / 2f,
         width = targetW,
         height = targetH,
     )
@@ -97,6 +100,8 @@ fun BubbleZoomOverlay(
     extractCutout: suspend (Bitmap, BubbleEntity) -> BubbleCutout?,
     safeTopPx: Float = viewportHeight * 0.09f,
     safeBottomPx: Float = viewportHeight * 0.09f,
+    viewportLeft: Float = 0f,
+    viewportTop: Float = 0f,
 ) {
     val density = LocalDensity.current
     val motionScheme = MaterialTheme.motionScheme
@@ -126,6 +131,8 @@ fun BubbleZoomOverlay(
         preferredMagnification = preferredMagnification,
         safeTopPx = safeTopPx,
         safeBottomPx = safeBottomPx,
+        viewportLeft = viewportLeft,
+        viewportTop = viewportTop,
     )
     val targetW = targetBounds.width
     val targetH = targetBounds.height
