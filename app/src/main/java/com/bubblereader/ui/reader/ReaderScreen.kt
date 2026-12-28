@@ -11,6 +11,7 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -19,6 +20,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -93,8 +100,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -103,17 +113,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -147,7 +162,10 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 
 private val WEBTOON_PADDING_OPTIONS: List<Pair<Float, String>> = listOf(
     0.0f to "0%",
@@ -157,6 +175,9 @@ private val WEBTOON_PADDING_OPTIONS: List<Pair<Float, String>> = listOf(
 )
 
 private val READER_MODES = listOf(ReadingMode.PAGED, ReadingMode.VERTICAL, ReadingMode.WEBTOON)
+
+private const val MAX_PAGED_ZOOM = 5f
+private const val DOUBLE_TAP_PAGED_ZOOM = 2.6f
 
 private fun ReadingMode.modeLabel(): String = when (this) {
     ReadingMode.PAGED -> "Постранично"
@@ -263,6 +284,13 @@ fun ReaderScreen(
     val webtoonBeatCommands = remember { MutableSharedFlow<WebtoonBeatCommand>(extraBufferCapacity = 4) }
     val verticalBeatCommands = remember { MutableSharedFlow<WebtoonBeatCommand>(extraBufferCapacity = 4) }
     var webtoonZoomScale by remember { mutableFloatStateOf(1f) }
+    var pagedZoomScale by remember { mutableFloatStateOf(1f) }
+    var pagedZoomResetNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(readingMode, guidedViewEnabled) {
+        if (readingMode != ReadingMode.PAGED || guidedViewEnabled) {
+            pagedZoomScale = 1f
+        }
+    }
 
     val motionScheme = MaterialTheme.motionScheme
     val fallbackBgColor = MaterialTheme.colorScheme.surfaceContainerLowest
@@ -518,6 +546,8 @@ fun ReaderScreen(
                             topColor = animatedTopColor,
                             bottomColor = animatedBottomColor,
                             isPageLoading = isPageLoading,
+                            onZoomScaleChanged = { scale -> pagedZoomScale = scale },
+                            resetZoomNonce = pagedZoomResetNonce,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -598,7 +628,24 @@ fun ReaderScreen(
                             Icon(Icons.Rounded.Info, contentDescription = "О комиксе")
                         }
                     }
-                    if (comic != null) {
+                    if (readingMode == ReadingMode.PAGED && !guidedViewEnabled && pagedZoomScale > 1.05f) {
+                        FilledTonalButton(
+                            onClick = { pagedZoomResetNonce++ },
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = Spacing.m, vertical = Spacing.xs),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FitScreen,
+                                contentDescription = "Сбросить масштаб",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(Spacing.xs))
+                            Text(
+                                text = String.format(Locale.US, "%.1fx", pagedZoomScale),
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                            )
+                        }
+                    } else if (comic != null) {
                         FilledTonalButton(
                             onClick = { viewModel.toggleReadingDirection() },
                             shapes = ButtonDefaults.shapes(),
@@ -737,6 +784,13 @@ fun ReaderScreen(
                                         maxLines = 1,
                                     )
                                 }
+                            }
+                            if (!guidedViewEnabled) {
+                                Text(
+                                    text = "Два пальца — масштаб, двойной тап — 2,6×, перетаскивание — сдвиг увеличенной страницы.",
+                                    style = monoSmallStyle(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
 
@@ -1046,6 +1100,29 @@ fun ReaderScreen(
             }
         }
 
+        // When the HUD is hidden while zoomed, a tap on this pill resets zoom to fit.
+        if (readingMode == ReadingMode.PAGED && !guidedViewEnabled && !hudVisible &&
+            pagedZoomScale > 1.05f && loadError == null
+        ) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = Spacing.l)
+                    .clip(MaterialTheme.shapes.extraLarge)
+                    .clickable { pagedZoomResetNonce++ },
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Text(
+                    text = "Масштаб ${String.format(Locale.US, "%.1fx", pagedZoomScale)} • нажмите, чтобы сбросить",
+                    modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.xs),
+                    style = monoSmallStyle(),
+                )
+            }
+        }
+
         if (showChaptersSheet) {
             ChaptersSheet(
                 chapters = chapters,
@@ -1094,6 +1171,8 @@ private fun PagedReaderContent(
     topColor: Color,
     bottomColor: Color,
     isPageLoading: Boolean,
+    onZoomScaleChanged: (Float) -> Unit = {},
+    resetZoomNonce: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -1101,6 +1180,8 @@ private fun PagedReaderContent(
         val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val hingeGapPx = with(density) { 10.dp.toPx() }
+        val motionScheme = MaterialTheme.motionScheme
+        val coroutineScope = rememberCoroutineScope()
 
         fun fitPageInRect(
             pageIndex: Int,
@@ -1182,6 +1263,69 @@ private fun PagedReaderContent(
 
         val latestShowSpreadLayout by rememberUpdatedState(showSpreadLayout)
         val latestReadingDirection by rememberUpdatedState(readingDirection)
+
+        // Pinch / drag / double-tap zoom for paged and two-page spread reading.
+        var zoomScale by remember { mutableFloatStateOf(1f) }
+        var panX by remember { mutableFloatStateOf(0f) }
+        var panY by remember { mutableFloatStateOf(0f) }
+        var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
+        var pendingTapJob by remember { mutableStateOf<Job?>(null) }
+        var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+        var lastTapOffset by remember { mutableStateOf(Offset.Zero) }
+
+        fun clampPanX(value: Float, scale: Float): Float {
+            val limit = viewportW * (scale - 1f) / 2f
+            return if (limit <= 0.5f) 0f else value.coerceIn(-limit, limit)
+        }
+
+        fun clampPanY(value: Float, scale: Float): Float {
+            val limit = viewportH * (scale - 1f) / 2f
+            return if (limit <= 0.5f) 0f else value.coerceIn(-limit, limit)
+        }
+
+        fun animatePageZoom(targetScale: Float, targetPanX: Float, targetPanY: Float) {
+            zoomAnimJob?.cancel()
+            val safeTargetScale = targetScale.coerceIn(1f, MAX_PAGED_ZOOM)
+            val safeTargetPanX = if (safeTargetScale <= 1.001f) 0f else clampPanX(targetPanX, safeTargetScale)
+            val safeTargetPanY = if (safeTargetScale <= 1.001f) 0f else clampPanY(targetPanY, safeTargetScale)
+            zoomAnimJob = coroutineScope.launch {
+                val startScale = zoomScale
+                val startPanX = panX
+                val startPanY = panY
+                Animatable(0f).animateTo(
+                    targetValue = 1f,
+                    animationSpec = motionScheme.defaultSpatialSpec(),
+                ) {
+                    val f = value
+                    val s = startScale + (safeTargetScale - startScale) * f
+                    zoomScale = s
+                    panX = clampPanX(startPanX + (safeTargetPanX - startPanX) * f, s)
+                    panY = clampPanY(startPanY + (safeTargetPanY - startPanY) * f, s)
+                }
+                zoomScale = safeTargetScale
+                panX = safeTargetPanX
+                panY = safeTargetPanY
+            }
+        }
+
+        val roundedZoomForHud = if (zoomScale < 1.05f) 1f else (zoomScale * 10f).roundToInt() / 10f
+        LaunchedEffect(roundedZoomForHud) {
+            onZoomScaleChanged(roundedZoomForHud)
+        }
+
+        LaunchedEffect(currentPage, spreadActive, viewportW, viewportH) {
+            zoomAnimJob?.cancel()
+            pendingTapJob?.cancel()
+            zoomScale = 1f
+            panX = 0f
+            panY = 0f
+            lastTapTimeMs = 0L
+        }
+
+        LaunchedEffect(resetZoomNonce) {
+            if (resetZoomNonce > 0) animatePageZoom(1f, 0f, 0f)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1195,21 +1339,147 @@ private fun PagedReaderContent(
                         ),
                     ),
                 )
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        val fractionX = offset.x / size.width.toFloat().coerceAtLeast(1f)
-                        val isRtl = latestReadingDirection == ReadingDirection.RTL
-                        if (latestShowSpreadLayout) {
-                            when {
-                                fractionX < 0.46f -> if (isRtl) viewModel.stepForward() else viewModel.stepBackward()
-                                fractionX > 0.54f -> if (isRtl) viewModel.stepBackward() else viewModel.stepForward()
-                                else -> viewModel.toggleHud()
+                .pointerInput(viewportW, viewportH) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
+                    val doubleTapSlop = touchSlop * 3f
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val downPos = down.position
+                        // A second tap inside the double-tap window may still become a double tap:
+                        // hold the first tap's delayed single-tap action until this gesture resolves.
+                        if (System.currentTimeMillis() - lastTapTimeMs <= doubleTapTimeout &&
+                            (downPos - lastTapOffset).getDistance() <= doubleTapSlop
+                        ) {
+                            pendingTapJob?.cancel()
+                            pendingTapJob = null
+                        }
+                        var movedPastSlop = false
+                        var hadMultiTouch = false
+                        var wasMultiTouch = false
+                        var pinchPastSlop = false
+                        var zoomChangeAccum = 1f
+                        var lastSinglePointerId: PointerId? = down.id
+                        var lastSinglePointerPos = downPos
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+
+                            if (pressed.size >= 2) {
+                                if (!hadMultiTouch) {
+                                    pendingTapJob?.cancel()
+                                    lastTapTimeMs = 0L
+                                }
+                                hadMultiTouch = true
+                                wasMultiTouch = true
+                                lastSinglePointerId = null
+                                zoomAnimJob?.cancel()
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (!pinchPastSlop) {
+                                    zoomChangeAccum *= zoomChange
+                                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                    val zoomMotion = abs(1f - zoomChangeAccum) * centroidSize
+                                    if (zoomMotion > touchSlop || panChange.getDistance() > touchSlop) {
+                                        pinchPastSlop = true
+                                    }
+                                }
+                                if (pinchPastSlop) {
+                                    val oldScale = zoomScale
+                                    val newScale = (oldScale * zoomChange).coerceIn(1f, MAX_PAGED_ZOOM)
+                                    val effectiveZoom = newScale / oldScale
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val centeredX = centroid.x - viewportW * 0.5f
+                                    val centeredY = centroid.y - viewportH * 0.5f
+                                    val nextPanX = centeredX * (1f - effectiveZoom) +
+                                        (panX + panChange.x) * effectiveZoom
+                                    val nextPanY = centeredY * (1f - effectiveZoom) +
+                                        (panY + panChange.y) * effectiveZoom
+                                    zoomScale = newScale
+                                    if (newScale <= 1.001f) {
+                                        panX = 0f
+                                        panY = 0f
+                                    } else {
+                                        panX = clampPanX(nextPanX, newScale)
+                                        panY = clampPanY(nextPanY, newScale)
+                                    }
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                            } else {
+                                val change = pressed.first()
+                                if (wasMultiTouch || lastSinglePointerId != change.id) {
+                                    wasMultiTouch = false
+                                    lastSinglePointerId = change.id
+                                    lastSinglePointerPos = change.position
+                                    if (zoomScale > 1.01f && change.positionChanged()) change.consume()
+                                } else {
+                                    val delta = change.position - lastSinglePointerPos
+                                    lastSinglePointerPos = change.position
+                                    if (!hadMultiTouch && (change.position - downPos).getDistance() > touchSlop) {
+                                        if (!movedPastSlop) {
+                                            pendingTapJob?.cancel()
+                                            lastTapTimeMs = 0L
+                                        }
+                                        movedPastSlop = true
+                                    }
+                                    if (zoomScale > 1.01f && (movedPastSlop || hadMultiTouch)) {
+                                        zoomAnimJob?.cancel()
+                                        if (delta != Offset.Zero) {
+                                            panX = clampPanX(panX + delta.x, zoomScale)
+                                            panY = clampPanY(panY + delta.y, zoomScale)
+                                            change.consume()
+                                        }
+                                    }
+                                }
                             }
-                        } else {
-                            when {
-                                fractionX < 0.35f -> if (isRtl) viewModel.stepForward() else viewModel.stepBackward()
-                                fractionX > 0.65f -> if (isRtl) viewModel.stepBackward() else viewModel.stepForward()
-                                else -> viewModel.toggleHud()
+                        }
+
+                        if (!movedPastSlop && !hadMultiTouch && !pinchPastSlop) {
+                            val now = System.currentTimeMillis()
+                            val isDoubleTap = (now - lastTapTimeMs) <= doubleTapTimeout &&
+                                (downPos - lastTapOffset).getDistance() <= doubleTapSlop
+                            if (isDoubleTap) {
+                                pendingTapJob?.cancel()
+                                lastTapTimeMs = 0L
+                                if (zoomScale > 1.05f) {
+                                    animatePageZoom(1f, 0f, 0f)
+                                } else {
+                                    val targetScale = DOUBLE_TAP_PAGED_ZOOM
+                                    val targetPanX = (downPos.x - viewportW * 0.5f) * (1f - targetScale)
+                                    val targetPanY = (downPos.y - viewportH * 0.5f) * (1f - targetScale)
+                                    animatePageZoom(targetScale, targetPanX, targetPanY)
+                                }
+                            } else {
+                                lastTapTimeMs = now
+                                lastTapOffset = downPos
+                                pendingTapJob?.cancel()
+                                pendingTapJob = coroutineScope.launch {
+                                    delay(doubleTapTimeout)
+                                    if (zoomScale > 1.05f) {
+                                        // While inspecting a zoomed region a tap only toggles the HUD.
+                                        viewModel.toggleHud()
+                                        return@launch
+                                    }
+                                    val fractionX = downPos.x / viewportW
+                                    val isRtl = latestReadingDirection == ReadingDirection.RTL
+                                    if (latestShowSpreadLayout) {
+                                        when {
+                                            fractionX < 0.46f -> if (isRtl) viewModel.stepForward() else viewModel.stepBackward()
+                                            fractionX > 0.54f -> if (isRtl) viewModel.stepBackward() else viewModel.stepForward()
+                                            else -> viewModel.toggleHud()
+                                        }
+                                    } else {
+                                        when {
+                                            fractionX < 0.35f -> if (isRtl) viewModel.stepForward() else viewModel.stepBackward()
+                                            fractionX > 0.65f -> if (isRtl) viewModel.stepBackward() else viewModel.stepForward()
+                                            else -> viewModel.toggleHud()
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1223,25 +1493,30 @@ private fun PagedReaderContent(
                     .fillMaxSize()
                     .semantics { contentDescription = description },
             ) {
-                pageLayouts.forEach { layout ->
-                    val bmp = layout.bitmap
-                    val srcLeft = (layout.crop.left * bmp.width).roundToInt().coerceIn(0, bmp.width - 1)
-                    val srcTop = (layout.crop.top * bmp.height).roundToInt().coerceIn(0, bmp.height - 1)
-                    val srcW = ((layout.crop.right - layout.crop.left) * bmp.width)
-                        .roundToInt().coerceIn(1, bmp.width - srcLeft)
-                    val srcH = ((layout.crop.bottom - layout.crop.top) * bmp.height)
-                        .roundToInt().coerceIn(1, bmp.height - srcTop)
-                    drawImage(
-                        image = bmp.asImageBitmap(),
-                        srcOffset = IntOffset(srcLeft, srcTop),
-                        srcSize = IntSize(srcW, srcH),
-                        dstOffset = IntOffset(layout.left.roundToInt(), layout.top.roundToInt()),
-                        dstSize = IntSize(
-                            layout.width.roundToInt().coerceAtLeast(1),
-                            layout.height.roundToInt().coerceAtLeast(1),
-                        ),
-                        filterQuality = FilterQuality.Medium,
-                    )
+                withTransform({
+                    translate(panX, panY)
+                    scale(zoomScale, zoomScale, pivot = Offset(viewportW * 0.5f, viewportH * 0.5f))
+                }) {
+                    pageLayouts.forEach { layout ->
+                        val bmp = layout.bitmap
+                        val srcLeft = (layout.crop.left * bmp.width).roundToInt().coerceIn(0, bmp.width - 1)
+                        val srcTop = (layout.crop.top * bmp.height).roundToInt().coerceIn(0, bmp.height - 1)
+                        val srcW = ((layout.crop.right - layout.crop.left) * bmp.width)
+                            .roundToInt().coerceIn(1, bmp.width - srcLeft)
+                        val srcH = ((layout.crop.bottom - layout.crop.top) * bmp.height)
+                            .roundToInt().coerceIn(1, bmp.height - srcTop)
+                        drawImage(
+                            image = bmp.asImageBitmap(),
+                            srcOffset = IntOffset(srcLeft, srcTop),
+                            srcSize = IntSize(srcW, srcH),
+                            dstOffset = IntOffset(layout.left.roundToInt(), layout.top.roundToInt()),
+                            dstSize = IntSize(
+                                layout.width.roundToInt().coerceAtLeast(1),
+                                layout.height.roundToInt().coerceAtLeast(1),
+                            ),
+                            filterQuality = FilterQuality.Medium,
+                        )
+                    }
                 }
             }
         }
