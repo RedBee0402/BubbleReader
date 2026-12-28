@@ -23,8 +23,8 @@ android {
         applicationId = "com.bubblereader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "3.1.2"
+        versionCode = 12
+        versionName = "3.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

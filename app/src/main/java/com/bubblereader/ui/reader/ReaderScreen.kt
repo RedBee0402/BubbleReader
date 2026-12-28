@@ -12,6 +12,8 @@ import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -117,8 +119,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -548,6 +552,7 @@ fun ReaderScreen(
                             isPageLoading = isPageLoading,
                             onZoomScaleChanged = { scale -> pagedZoomScale = scale },
                             resetZoomNonce = pagedZoomResetNonce,
+                            pageTurnEffect = wideLandscape,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -1173,6 +1178,7 @@ private fun PagedReaderContent(
     isPageLoading: Boolean,
     onZoomScaleChanged: (Float) -> Unit = {},
     resetZoomNonce: Int = 0,
+    pageTurnEffect: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -1180,6 +1186,7 @@ private fun PagedReaderContent(
         val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val hingeGapPx = with(density) { 10.dp.toPx() }
+        val pageTurnCameraDistance = 14f * density.density
         val motionScheme = MaterialTheme.motionScheme
         val coroutineScope = rememberCoroutineScope()
 
@@ -1324,6 +1331,62 @@ private fun PagedReaderContent(
 
         LaunchedEffect(resetZoomNonce) {
             if (resetZoomNonce > 0) animatePageZoom(1f, 0f, 0f)
+        }
+
+        // Comic page-turn animation for wide landscape windows (e.g. unfolded Fold 8).
+        val pageKey = currentPage to spreadActive
+        var stablePageKey by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+        var stableLayouts by remember { mutableStateOf<List<PagedPageLayout>>(emptyList()) }
+        var outgoingLayouts by remember { mutableStateOf<List<PagedPageLayout>>(emptyList()) }
+        var outgoingFlipSign by remember { mutableFloatStateOf(-1f) }
+        var wasTurnEffectEnabled by remember { mutableStateOf(pageTurnEffect) }
+        val turnProgress = remember { Animatable(0f) }
+
+        LaunchedEffect(pageKey, pageLayouts.isNotEmpty(), viewportW, viewportH, pageTurnEffect, readingDirection) {
+            if (pageLayouts.isEmpty()) return@LaunchedEffect
+            val justEnabled = pageTurnEffect && !wasTurnEffectEnabled
+            wasTurnEffectEnabled = pageTurnEffect
+            val oldKey = stablePageKey
+            if (oldKey == null) {
+                stablePageKey = pageKey
+                stableLayouts = pageLayouts
+                return@LaunchedEffect
+            }
+            if (oldKey.first == pageKey.first) {
+                // Same page (spread toggle, layout/direction change): keep the snapshot in sync.
+                outgoingLayouts = emptyList()
+                turnProgress.snapTo(0f)
+                stablePageKey = pageKey
+                stableLayouts = pageLayouts
+                return@LaunchedEffect
+            }
+            val forward = pageKey.first > oldKey.first
+            val rtl = readingDirection == ReadingDirection.RTL
+            val flipSign = when {
+                forward && rtl -> 1f
+                forward && !rtl -> -1f
+                !forward && rtl -> -1f
+                else -> 1f
+            }
+            val previousLayouts = stableLayouts
+            stablePageKey = pageKey
+            stableLayouts = pageLayouts
+            if (!pageTurnEffect || justEnabled || previousLayouts.isEmpty() ||
+                previousLayouts.any { it.bitmap.isRecycled }
+            ) {
+                outgoingLayouts = emptyList()
+                turnProgress.snapTo(0f)
+                return@LaunchedEffect
+            }
+            outgoingLayouts = previousLayouts
+            outgoingFlipSign = flipSign
+            turnProgress.snapTo(0f)
+            turnProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+            )
+            outgoingLayouts = emptyList()
+            turnProgress.snapTo(0f)
         }
 
         Box(
@@ -1488,36 +1551,84 @@ private fun PagedReaderContent(
 
         if (pageLayouts.isNotEmpty()) {
             val description = pageLayouts.joinToString(", ") { "Страница ${it.pageIndex + 1}" }
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .semantics { contentDescription = description },
-            ) {
-                withTransform({
-                    translate(panX, panY)
-                    scale(zoomScale, zoomScale, pivot = Offset(viewportW * 0.5f, viewportH * 0.5f))
-                }) {
-                    pageLayouts.forEach { layout ->
-                        val bmp = layout.bitmap
-                        val srcLeft = (layout.crop.left * bmp.width).roundToInt().coerceIn(0, bmp.width - 1)
-                        val srcTop = (layout.crop.top * bmp.height).roundToInt().coerceIn(0, bmp.height - 1)
-                        val srcW = ((layout.crop.right - layout.crop.left) * bmp.width)
-                            .roundToInt().coerceIn(1, bmp.width - srcLeft)
-                        val srcH = ((layout.crop.bottom - layout.crop.top) * bmp.height)
-                            .roundToInt().coerceIn(1, bmp.height - srcTop)
-                        drawImage(
-                            image = bmp.asImageBitmap(),
-                            srcOffset = IntOffset(srcLeft, srcTop),
-                            srcSize = IntSize(srcW, srcH),
-                            dstOffset = IntOffset(layout.left.roundToInt(), layout.top.roundToInt()),
-                            dstSize = IntSize(
-                                layout.width.roundToInt().coerceAtLeast(1),
-                                layout.height.roundToInt().coerceAtLeast(1),
-                            ),
-                            filterQuality = FilterQuality.Medium,
-                        )
-                    }
+            val outgoing = outgoingLayouts
+            if (outgoing.isNotEmpty()) {
+                val p = turnProgress.value.coerceIn(0f, 1f)
+                val shade = (p * (1f - p) * 4f).coerceIn(0f, 1f)
+                // Incoming spread sits underneath, slightly settling from 0.972x to 1x.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val incomingScale = 0.972f + 0.028f * p
+                            scaleX = incomingScale
+                            scaleY = incomingScale
+                        },
+                ) {
+                    PageLayoutsCanvas(
+                        layouts = pageLayouts,
+                        zoomScale = zoomScale,
+                        panX = panX,
+                        panY = panY,
+                        viewportW = viewportW,
+                        viewportH = viewportH,
+                        description = description,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.18f * (1f - p))),
+                    )
                 }
+                // Outgoing page becomes translucent in the last 18% of the turn.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            rotationY = outgoingFlipSign * 104f * p
+                            cameraDistance = pageTurnCameraDistance
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            alpha = if (p > 0.82f) ((1f - p) / 0.18f).coerceIn(0f, 1f) else 1f
+                        },
+                ) {
+                    PageLayoutsCanvas(
+                        layouts = outgoing,
+                        zoomScale = 1f,
+                        panX = 0f,
+                        panY = 0f,
+                        viewportW = viewportW,
+                        viewportH = viewportH,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    // Spine crease / paper-bend shading that peaks mid-turn.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        0f to Color.Transparent,
+                                        0.40f to Color.Black.copy(alpha = 0.10f * shade),
+                                        0.50f to Color.Black.copy(alpha = 0.34f * shade),
+                                        0.60f to Color.Black.copy(alpha = 0.10f * shade),
+                                        1f to Color.Transparent,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+            } else {
+                PageLayoutsCanvas(
+                    layouts = pageLayouts,
+                    zoomScale = zoomScale,
+                    panX = panX,
+                    panY = panY,
+                    viewportW = viewportW,
+                    viewportH = viewportH,
+                    description = description,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
 
@@ -1530,6 +1641,50 @@ private fun PagedReaderContent(
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.align(Alignment.Center),
             )
+        }
+    }
+}
+
+@Composable
+private fun PageLayoutsCanvas(
+    layouts: List<PagedPageLayout>,
+    zoomScale: Float,
+    panX: Float,
+    panY: Float,
+    viewportW: Float,
+    viewportH: Float,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+) {
+    Canvas(
+        modifier = modifier.semantics {
+            if (description != null) contentDescription = description
+        },
+    ) {
+        withTransform({
+            translate(panX, panY)
+            scale(zoomScale, zoomScale, pivot = Offset(viewportW * 0.5f, viewportH * 0.5f))
+        }) {
+            layouts.forEach { layout ->
+                val bmp = layout.bitmap
+                val srcLeft = (layout.crop.left * bmp.width).roundToInt().coerceIn(0, bmp.width - 1)
+                val srcTop = (layout.crop.top * bmp.height).roundToInt().coerceIn(0, bmp.height - 1)
+                val srcW = ((layout.crop.right - layout.crop.left) * bmp.width)
+                    .roundToInt().coerceIn(1, bmp.width - srcLeft)
+                val srcH = ((layout.crop.bottom - layout.crop.top) * bmp.height)
+                    .roundToInt().coerceIn(1, bmp.height - srcTop)
+                drawImage(
+                    image = bmp.asImageBitmap(),
+                    srcOffset = IntOffset(srcLeft, srcTop),
+                    srcSize = IntSize(srcW, srcH),
+                    dstOffset = IntOffset(layout.left.roundToInt(), layout.top.roundToInt()),
+                    dstSize = IntSize(
+                        layout.width.roundToInt().coerceAtLeast(1),
+                        layout.height.roundToInt().coerceAtLeast(1),
+                    ),
+                    filterQuality = FilterQuality.Medium,
+                )
+            }
         }
     }
 }
