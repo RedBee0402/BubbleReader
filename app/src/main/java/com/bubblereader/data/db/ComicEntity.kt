@@ -34,6 +34,11 @@ data class ComicEntity(
     val storyArcKey: String = "",
     val arcStartYear: Int = 0,
     val arcStartMonth: Int = 0,
+    /** Inclusive issue-number range of the whole story arc (0 when unknown). */
+    val arcIssueRangeStart: Int = 0,
+    val arcIssueRangeEnd: Int = 0,
+    /** SHA-256 of the imported comic file; used to recognise re-imported deleted comics. */
+    val contentHash: String = "",
     val chronologyYear: Int = 0,
     val chronologyMonth: Int = 0,
     val metadataStatus: MetadataStatus = MetadataStatus.LOCAL,

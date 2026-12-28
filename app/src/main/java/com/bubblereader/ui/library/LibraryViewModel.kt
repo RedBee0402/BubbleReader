@@ -6,15 +6,21 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bubblereader.BubbleReaderApplication
+import com.bubblereader.BuildConfig
+import com.bubblereader.data.achievements.AchievementInput
+import com.bubblereader.data.achievements.Achievements
 import com.bubblereader.data.db.ComicEntity
+import com.bubblereader.data.db.DeletedComicEntity
+import com.bubblereader.data.db.UnlockedAchievementEntity
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
-import com.bubblereader.data.opds.OpdsDownload
-import com.bubblereader.data.opds.OpdsFeed
 import com.bubblereader.data.organization.EnrichmentProgress
 import com.bubblereader.data.stats.ReadingStats
 import com.bubblereader.data.stats.ReadingStatsCalculator
+import com.bubblereader.data.update.InstallResult
+import com.bubblereader.data.update.UpdateInfo
 import com.bubblereader.worker.BatchImportProgress
+import com.bubblereader.worker.ComicEnrichmentWorker
 import com.bubblereader.worker.ComicQueuePlanner
 import com.bubblereader.worker.PendingComicImport
 import java.io.File
@@ -34,11 +40,22 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val info: UpdateInfo? = null,
+    val downloading: Boolean = false,
+    val progress: Float = 0f,
+    val downloadedFile: File? = null,
+    val error: String? = null,
+    val manual: Boolean = false,
+)
+
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as BubbleReaderApplication
     private val comicRepository = app.comicRepository
     private val importManager = app.comicImportManager
-    private val opdsClient = app.opdsClient
+    private val updateManager = app.updateManager
+    private val preferences = app.appPreferences
 
     val comics: StateFlow<List<ComicEntity>> = comicRepository
         .observeAllComics()
@@ -46,6 +63,18 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     private val readingEvents = comicRepository.observeReadingEvents()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val deletedComics: StateFlow<List<DeletedComicEntity>> = comicRepository
+        .observeDeletedComics()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val unlockedAchievements: StateFlow<List<UnlockedAchievementEntity>> = comicRepository
+        .observeUnlockedAchievements()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val achievementInput: StateFlow<AchievementInput> = combine(comics, readingEvents, deletedComics) { comicsList, events, deleted ->
+        Achievements.buildInput(events = events, comics = comicsList, deletedComics = deleted)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), AchievementInput())
 
     val stats: StateFlow<ReadingStats> = combine(comics, readingEvents) { comicsList, events ->
         ReadingStatsCalculator.compute(
@@ -67,12 +96,103 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val _userMessages = Channel<String>(Channel.BUFFERED)
     val userMessages: Flow<String> = _userMessages.receiveAsFlow()
 
-    private val _opdsDownloadingTitle = MutableStateFlow<String?>(null)
-    val opdsDownloadingTitle: StateFlow<String?> = _opdsDownloadingTitle.asStateFlow()
-
     val enrichmentProgress: StateFlow<EnrichmentProgress> = app.enrichmentManager.progress
 
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val _backgroundOrganizationEnabled = MutableStateFlow(preferences.autoOrganizeInBackground)
+    val backgroundOrganizationEnabled: StateFlow<Boolean> = _backgroundOrganizationEnabled.asStateFlow()
+
     private var inspectJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var manualEnrichmentRunning: Boolean = false
+
+    init {
+        viewModelScope.launch {
+            importManager.restoredNotices.collect { notice ->
+                if (notice.wasRead) {
+                    val progress = if (notice.wasCompleted) {
+                        "прочитан полностью"
+                    } else {
+                        val page = (notice.previousPage + 1).coerceAtMost(notice.totalPages.coerceAtLeast(1))
+                        "прогресс восстановлен: стр. $page из ${notice.totalPages.coerceAtLeast(1)}"
+                    }
+                    emitMessage("Ранее прочитанный комикс «${notice.title}» добавлен снова — $progress.")
+                } else {
+                    val extra = if (notice.wasFavorite) "избранное восстановлено." else "запись восстановлена."
+                    emitMessage("Комикс «${notice.title}» уже был в библиотеке — $extra")
+                }
+            }
+        }
+        // Evaluate achievements whenever reading history, library or tombstones change
+        // (works even while the user is inside the reader).
+        viewModelScope.launch {
+            combine(
+                comicRepository.observeAllComics(),
+                comicRepository.observeReadingEvents(),
+                comicRepository.observeDeletedComics(),
+                comicRepository.observeUnlockedAchievements(),
+            ) { comicsList, events, deleted, unlocked ->
+                AchievementSnapshot(comicsList, events, deleted, unlocked)
+            }.collect { snapshot ->
+                val input = Achievements.buildInput(
+                    events = snapshot.events,
+                    comics = snapshot.comics,
+                    deletedComics = snapshot.deleted,
+                )
+                val unlockedIds = snapshot.unlocked.map { it.id }.toSet()
+                val newlyUnlocked = Achievements.evaluate(input).filterNot { it in unlockedIds }
+                if (newlyUnlocked.isNotEmpty()) {
+                    comicRepository.unlockAchievements(newlyUnlocked)
+                    val titles = newlyUnlocked.mapNotNull { Achievements.byId[it]?.title }
+                    if (titles.isNotEmpty()) {
+                        val message = if (titles.size <= 3) {
+                            "🏆 Открыты достижения: " + titles.joinToString(", ") { "«$it»" }
+                        } else {
+                            "🏆 Открыто достижений: ${titles.size} — загляните в раздел «Достижения» на полке."
+                        }
+                        emitMessage(message)
+                    }
+                }
+            }
+        }
+        // Non-blocking hint after background organization discovers incomplete story arcs.
+        viewModelScope.launch {
+            var wasRunning = false
+            app.enrichmentManager.progress.collect { progress ->
+                if (wasRunning && !progress.isRunning && !manualEnrichmentRunning) {
+                    val incomplete = StoryArcGrouper.organize(comics.value)
+                        .filterIsInstance<LibraryShelfEntry.Arc>()
+                        .filter { it.missingIssues.isNotEmpty() }
+                    if (incomplete.isNotEmpty()) {
+                        val sample = incomplete.take(2).joinToString("; ") { arc ->
+                            "«${arc.title}» — не хватает ${StoryArcGrouper.formatMissingIssues(arc.missingIssues, maxItems = 3)}"
+                        }
+                        emitMessage(
+                            "Автоорганизация: в ${incomplete.size} историях(ях) не хватает выпусков ($sample). " +
+                                "Это не мешает чтению — подсказки есть на карточках."
+                        )
+                    }
+                }
+                wasRunning = progress.isRunning
+            }
+        }
+        // Silent update check on start (throttled to once per 6 hours).
+        if (preferences.autoCheckUpdates) {
+            val elapsed = System.currentTimeMillis() - preferences.lastUpdateCheckAt
+            if (elapsed > UPDATE_CHECK_INTERVAL_MS) {
+                checkForUpdate(manual = false)
+            }
+        }
+    }
+
+    private data class AchievementSnapshot(
+        val comics: List<ComicEntity>,
+        val events: List<com.bubblereader.data.db.ReadingEventEntity>,
+        val deleted: List<DeletedComicEntity>,
+        val unlocked: List<UnlockedAchievementEntity>,
+    )
 
     private fun emitMessage(message: String) {
         _userMessages.trySend(message)
@@ -82,23 +202,155 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         emitMessage(message)
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Background organization
+    // ---------------------------------------------------------------------------------------
+
+    fun setBackgroundOrganizationEnabled(enabled: Boolean) {
+        preferences.autoOrganizeInBackground = enabled
+        _backgroundOrganizationEnabled.value = enabled
+        if (enabled) {
+            ComicEnrichmentWorker.enqueue(app)
+            ComicEnrichmentWorker.syncPeriodicSchedule(app, enabled = true)
+            emitMessage("Фоновая автоорганизация включена: проверка после импорта и каждые 6 часов.")
+        } else {
+            ComicEnrichmentWorker.syncPeriodicSchedule(app, enabled = false)
+            emitMessage("Фоновая автоорганизация выключена. Ручная проверка остаётся доступной.")
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // In-app updates (GitHub Releases)
+    // ---------------------------------------------------------------------------------------
+
+    fun checkForUpdate(manual: Boolean) {
+        val state = _updateState.value
+        if (state.checking || state.downloading) return
+        if (updateCheckJob?.isActive == true) return
+        _updateState.value = state.copy(checking = true, error = null, manual = manual)
+        updateCheckJob = viewModelScope.launch {
+            val result = runCatching { updateManager.checkLatest(BuildConfig.VERSION_NAME) }
+            preferences.lastUpdateCheckAt = System.currentTimeMillis()
+            result.onSuccess { info ->
+                if (info != null) {
+                    val previous = _updateState.value
+                    val sameRelease = previous.info?.tag == info.tag
+                    _updateState.value = previous.copy(
+                        checking = false,
+                        info = info,
+                        downloadedFile = if (sameRelease) previous.downloadedFile else null,
+                        progress = if (sameRelease) previous.progress else 0f,
+                        error = null,
+                    )
+                    if (!manual && preferences.lastNotifiedUpdateTag != info.tag) {
+                        preferences.lastNotifiedUpdateTag = info.tag
+                        emitMessage("Доступно обновление «Панель ${info.version}» — откройте «Ещё → Проверить обновления».")
+                    } else if (manual) {
+                        emitMessage("Доступно обновление «Панель ${info.version}».")
+                    }
+                } else {
+                    _updateState.value = _updateState.value.copy(
+                        checking = false,
+                        info = null,
+                        downloadedFile = null,
+                        progress = 0f,
+                        error = null,
+                    )
+                    if (manual) {
+                        emitMessage("У вас последняя версия «Панель ${BuildConfig.VERSION_NAME}».")
+                    }
+                }
+            }.onFailure { error ->
+                _updateState.value = _updateState.value.copy(
+                    checking = false,
+                    error = error.message ?: "ошибка сети",
+                )
+                if (manual) {
+                    emitMessage("Не удалось проверить обновления: ${error.message ?: "ошибка сети"}")
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate() {
+        val state = _updateState.value
+        val info = state.info ?: return
+        if (state.downloading || state.checking) return
+        _updateState.value = state.copy(downloading = true, progress = 0f, error = null)
+        viewModelScope.launch {
+            runCatching {
+                updateManager.downloadApk(info) { progress ->
+                    _updateState.value = _updateState.value.copy(progress = progress.coerceIn(0f, 1f))
+                }
+            }.onSuccess { file ->
+                _updateState.value = _updateState.value.copy(
+                    downloading = false,
+                    progress = 1f,
+                    downloadedFile = file,
+                    error = null,
+                )
+            }.onFailure { error ->
+                _updateState.value = _updateState.value.copy(
+                    downloading = false,
+                    progress = 0f,
+                    error = error.message ?: "Не удалось скачать обновление.",
+                )
+            }
+        }
+    }
+
+    fun installUpdate() {
+        val file = _updateState.value.downloadedFile ?: return
+        when (val result = updateManager.installApk(file)) {
+            InstallResult.Started -> {
+                _updateState.value = _updateState.value.copy(error = null)
+                emitMessage("Установщик запущен — подтвердите обновление.")
+            }
+            InstallResult.PermissionRequired -> {
+                emitMessage("Разрешите установку из этого приложения в открывшихся настройках и нажмите «Установить» ещё раз.")
+            }
+            is InstallResult.Failed -> {
+                _updateState.value = _updateState.value.copy(error = result.message)
+            }
+        }
+    }
+
+    fun openUpdatePage() {
+        val url = _updateState.value.info?.pageUrl?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            app.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
     /**
      * Checks comics against Wikipedia/OpenLibrary and stores story arcs + chronology.
      * [force] re-checks even already confirmed comics; otherwise only local/unconfirmed ones.
      */
     fun runEnrichment(force: Boolean = false) {
         if (app.enrichmentManager.progress.value.isRunning) return
+        manualEnrichmentRunning = true
         viewModelScope.launch {
-            val result = app.enrichmentManager.enrichAll(
-                force = force,
-                retryNotFound = !force,
-            )
+            val result = try {
+                app.enrichmentManager.enrichAll(
+                    force = force,
+                    retryNotFound = !force,
+                )
+            } finally {
+                manualEnrichmentRunning = false
+            }
+            val incompleteArcs = StoryArcGrouper.organize(comics.value)
+                .filterIsInstance<LibraryShelfEntry.Arc>()
+                .count { it.missingIssues.isNotEmpty() }
             val summary = if (result.processed == 0) {
-                "Все комиксы уже проверены. Нажмите «Заново», чтобы перепроверить всё."
+                "Все комиксы уже проверены. Нажмите «Проверить всё заново», чтобы перепроверить всё."
             } else {
                 buildString {
                     append("Проверка и организация: подтверждено ${result.verified}, частично ${result.partial}, не найдено ${result.notFound}")
                     if (result.errors > 0) append(", ошибок сети ${result.errors}")
+                    if (incompleteArcs > 0) append(". Неполных историй: $incompleteArcs — подсказки на карточках")
                     append(".")
                 }
             }
@@ -291,7 +543,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun deleteComic(comic: ComicEntity) {
         viewModelScope.launch {
             comicRepository.deleteComic(comic)
-            emitMessage("Удалено: «${comic.title}».")
+            emitMessage("Удалено: «${comic.title}». Прогресс сохранён — при повторной загрузке комикс будет узнан.")
         }
     }
 
@@ -333,39 +585,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // OPDS / Komga catalog
-    // ---------------------------------------------------------------------------------------
-
-    suspend fun fetchOpdsFeed(url: String, username: String?, password: String?): Result<OpdsFeed> {
-        return runCatching { opdsClient.fetch(url, username, password) }
+    companion object {
+        private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
     }
-
-    fun downloadOpdsEntry(
-        download: OpdsDownload,
-        title: String,
-        username: String?,
-        password: String?,
-        onFinished: () -> Unit = {},
-    ) {
-        if (_opdsDownloadingTitle.value != null) return
-        _opdsDownloadingTitle.value = title
-        viewModelScope.launch {
-            val result = runCatching {
-                val dir = File(app.cacheDir, "opds_downloads")
-                val file = opdsClient.download(download, title, username, password, dir)
-                val format = download.format ?: "CBZ"
-                importManager.importDownloadedFile(file, title, format)
-                    .getOrThrow()
-            }
-            result.onSuccess {
-                emitMessage("Скачано и добавлено в библиотеку: «$title».")
-            }.onFailure {
-                emitMessage("Не удалось скачать «$title»: ${it.message ?: "ошибка"}")
-            }
-            _opdsDownloadingTitle.value = null
-            onFinished()
-        }
-    }
-
 }

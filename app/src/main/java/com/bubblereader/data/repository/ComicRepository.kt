@@ -4,17 +4,23 @@ import androidx.room.withTransaction
 import com.bubblereader.comic.CbrPageSource
 import com.bubblereader.comic.ComicPageSource
 import com.bubblereader.comic.ComicPageSourceFactory
+import com.bubblereader.data.FileHash
 import com.bubblereader.data.backup.BackupManager
 import com.bubblereader.data.backup.BackupRestoreResult
+import com.bubblereader.data.db.AchievementDao
 import com.bubblereader.data.db.BubbleReaderDatabase
 import com.bubblereader.data.db.ChapterDao
 import com.bubblereader.data.db.ChapterEntity
 import com.bubblereader.data.db.ComicDao
 import com.bubblereader.data.db.ComicEntity
+import com.bubblereader.data.db.DeletedComicDao
+import com.bubblereader.data.db.DeletedComicEntity
 import com.bubblereader.data.db.ReadingEventDao
 import com.bubblereader.data.db.ReadingEventEntity
+import com.bubblereader.data.db.UnlockedAchievementEntity
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
+import com.bubblereader.data.organization.OrganizationText
 import com.bubblereader.data.stats.ReadingStats
 import com.bubblereader.data.stats.ReadingStatsCalculator
 import com.bubblereader.detection.ChapterDetector
@@ -34,6 +40,8 @@ class ComicRepository(
     private val comicDao: ComicDao,
     private val chapterDao: ChapterDao,
     private val readingEventDao: ReadingEventDao,
+    private val deletedComicDao: DeletedComicDao,
+    private val achievementDao: AchievementDao,
     private val importManager: ComicImportManager,
     private val cacheDir: File,
     private val database: BubbleReaderDatabase,
@@ -53,6 +61,18 @@ class ComicRepository(
         chapterDao.observeChaptersForComic(comicId)
 
     fun observeReadingEvents(): Flow<List<ReadingEventEntity>> = readingEventDao.observeAllEvents()
+
+    fun observeDeletedComics(): Flow<List<DeletedComicEntity>> = deletedComicDao.observeAll()
+
+    fun observeUnlockedAchievements(): Flow<List<UnlockedAchievementEntity>> = achievementDao.observeAll()
+
+    suspend fun unlockAchievements(ids: List<String>) {
+        if (ids.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            achievementDao.insertAll(ids.map { UnlockedAchievementEntity(id = it, unlockedAt = now) })
+        }
+    }
 
     suspend fun updateLastReadPage(comicId: Long, pageIndex: Int) {
         withContext(Dispatchers.IO) { comicDao.updateLastReadPage(comicId, pageIndex) }
@@ -247,11 +267,47 @@ class ComicRepository(
         withContext(Dispatchers.IO) {
             importManager.cancelWork(comic.id)
             lockFor(comic.id).withLock {
+                // Remember the deleted comic (hash + reading progress) before removing the file,
+                // so re-importing the same archive can recognise it as already read.
+                val comicFile = comic.localFilePath.takeIf { it.isNotBlank() }?.let { File(it) }
+                val hash = comic.contentHash.ifBlank {
+                    comicFile?.takeIf { it.exists() }?.let { runCatching { FileHash.sha256(it) }.getOrDefault("") }.orEmpty()
+                }
+                val normalizedTitle = OrganizationText.normalize(comic.title)
+                val existing = (if (hash.isNotBlank()) deletedComicDao.findByHash(hash) else null)
+                    ?: deletedComicDao.findByTitleAndPageCount(normalizedTitle, comic.pageCount)
+                val tombstone = (existing ?: DeletedComicEntity(
+                    contentHash = hash,
+                    normalizedTitle = normalizedTitle,
+                    title = comic.title,
+                )).copy(
+                    contentHash = hash.ifBlank { existing?.contentHash.orEmpty() },
+                    normalizedTitle = normalizedTitle,
+                    title = comic.title,
+                    seriesName = comic.seriesName,
+                    issueNumber = comic.issueNumber,
+                    storyArc = comic.storyArc,
+                    storyArcKey = comic.storyArcKey,
+                    arcStartYear = comic.arcStartYear,
+                    arcStartMonth = comic.arcStartMonth,
+                    chronologyYear = comic.chronologyYear,
+                    chronologyMonth = comic.chronologyMonth,
+                    lastReadPage = comic.lastReadPage,
+                    pageCount = comic.pageCount,
+                    isCompleted = comic.isCompleted,
+                    isFavorite = comic.isFavorite,
+                    wasRead = comic.isCompleted || comic.lastReadPage > 0,
+                    deletedAt = System.currentTimeMillis(),
+                )
+                if (existing != null) {
+                    deletedComicDao.update(tombstone)
+                } else {
+                    deletedComicDao.insert(tombstone)
+                }
                 comicDao.deleteComicById(comic.id)
                 if (comic.localFilePath.isNotBlank()) {
-                    val comicFile = File(comic.localFilePath)
-                    runCatching { CbrPageSource.clearCacheForFile(cacheDir, comicFile) }
-                    runCatching { comicFile.delete() }
+                    runCatching { CbrPageSource.clearCacheForFile(cacheDir, File(comic.localFilePath)) }
+                    runCatching { File(comic.localFilePath).delete() }
                 }
                 if (comic.coverImagePath.isNotBlank()) {
                     runCatching { File(comic.coverImagePath).delete() }

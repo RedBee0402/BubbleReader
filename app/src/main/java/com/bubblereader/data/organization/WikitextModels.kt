@@ -35,6 +35,8 @@ data class ArcCandidate(
     val issuesText: String,
     val sourceUrl: String,
     val score: Int,
+    val issueRangeStart: Int = 0,
+    val issueRangeEnd: Int = 0,
 )
 
 data class SeriesCandidate(
@@ -60,6 +62,8 @@ data class OrganizationResult(
     val storyArcKey: String,
     val arcStartYear: Int,
     val arcStartMonth: Int,
+    val arcIssueRangeStart: Int = 0,
+    val arcIssueRangeEnd: Int = 0,
     val chronologyYear: Int,
     val chronologyMonth: Int,
     val status: MetadataStatus,
@@ -145,6 +149,23 @@ object OrganizationText {
 
     fun parseAllYears(raw: String?): List<Int> {
         return YEAR_REGEX.findAll(raw.orEmpty()).mapNotNull { it.value.toIntOrNull()?.takeIf { y -> y in 1850..2100 } }.toList()
+    }
+
+    /** Extracts the inclusive issue range of a story arc from infobox text like "The Uncanny X-Men #129–138". */
+    fun parseIssueRange(rawText: String?): Pair<Int, Int>? {
+        val text = rawText.orEmpty()
+        if (text.isBlank()) return null
+        val range = Regex("""#?\s*(\d{1,4})\s*(?:[-–—−]|to|по)\s*#?\s*(\d{1,4})""", RegexOption.IGNORE_CASE)
+            .find(text)
+        if (range != null) {
+            val from = range.groupValues[1].toIntOrNull() ?: 0
+            val to = range.groupValues[2].toIntOrNull() ?: 0
+            if (from in 1..999 && to >= from && to - from in 0..80) return from to to
+        }
+        val single = Regex("""#\s*(\d{1,4})\b""").find(text)
+            ?: Regex("""(?:no\.?|issue|выпуск\w*)\s*(\d{1,4})\b""", RegexOption.IGNORE_CASE).find(text)
+        val number = single?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return if (number in 1..999) number to number else null
     }
 
     fun issueNumberInText(rawText: String, issueNumber: Double): Boolean {
@@ -316,6 +337,8 @@ object ComicOrganizationPlanner {
             storyArcKey = arcKey,
             arcStartYear = arcStartYear,
             arcStartMonth = arcStartMonth,
+            arcIssueRangeStart = arc?.issueRangeStart?.takeIf { it > 0 } ?: 0,
+            arcIssueRangeEnd = arc?.issueRangeEnd?.takeIf { it >= (arc?.issueRangeStart ?: 0) } ?: 0,
             chronologyYear = chronologyYear,
             chronologyMonth = chronologyMonth,
             status = status,
@@ -357,6 +380,7 @@ object WikipediaPageMatcher {
             val startMonth = OrganizationText.parseMonth(arcInfobox.param("startmo", "start_month"))
             val score = scoreArc(query, page, arcInfobox, displayTitle, title, issuesText, publisher, startYear)
 
+            val issueRange = OrganizationText.parseIssueRange(issuesText)
             val candidate = ArcCandidate(
                 title = displayTitle,
                 startYear = startYear,
@@ -366,6 +390,8 @@ object WikipediaPageMatcher {
                 issuesText = issuesText,
                 sourceUrl = "https://$lang.wikipedia.org/wiki/${urlEncode(page.title)}",
                 score = score,
+                issueRangeStart = issueRange?.first ?: 0,
+                issueRangeEnd = issueRange?.second ?: 0,
             )
             if (score >= ARC_MATCH_THRESHOLD && (best == null || candidate.score > best.score)) {
                 best = candidate

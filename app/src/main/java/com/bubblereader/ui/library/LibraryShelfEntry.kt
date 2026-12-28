@@ -55,6 +55,9 @@ sealed class LibraryShelfEntry {
         val startYear: Int,
         val startMonth: Int,
         val issues: List<ArcIssueItem>,
+        /** Whole-arc issue range from the open-source infobox (0 when unknown). */
+        val issueRangeStart: Int = 0,
+        val issueRangeEnd: Int = 0,
     ) : LibraryShelfEntry() {
         override val stableKey: String = "arc_$arcKey"
         override val sortTitle: String = title
@@ -76,5 +79,19 @@ sealed class LibraryShelfEntry {
 
         val yearLabel: String
             get() = if (startYear > 0) startYear.toString() else ""
+
+        /** Issue numbers of the arc that are absent from the library (non-critical hint). */
+        val missingIssueNumbers: List<Int>
+            get() = StoryArcGrouper.findMissingArcIssueNumbers(issues, issueRangeStart, issueRangeEnd)
+
+        val missingIssues: List<String>
+            get() = missingIssueNumbers.map { "#$it" }
+
+        val issueRangeLabel: String
+            get() = if (issueRangeStart > 0 && issueRangeEnd >= issueRangeStart) {
+                if (issueRangeStart == issueRangeEnd) "#$issueRangeStart" else "#$issueRangeStart–#$issueRangeEnd"
+            } else {
+                ""
+            }
     }
 }

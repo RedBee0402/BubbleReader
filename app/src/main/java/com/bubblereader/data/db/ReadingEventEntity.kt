@@ -1,21 +1,16 @@
 package com.bubblereader.data.db
 
 import androidx.room.Entity
-import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-/** One page view, used for local reading statistics. */
+/**
+ * One page view, used for local reading statistics and achievements.
+ * Deliberately has no foreign key to comics: reading history survives deletion of a comic
+ * (so lifetime stats/achievements do not reset when a title is removed and re-imported).
+ */
 @Entity(
     tableName = "reading_events",
-    foreignKeys = [
-        ForeignKey(
-            entity = ComicEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["comicId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
     indices = [Index(value = ["comicId"]), Index(value = ["timestamp"])]
 )
 data class ReadingEventEntity(

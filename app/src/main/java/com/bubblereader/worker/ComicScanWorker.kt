@@ -8,6 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.bubblereader.comic.CbrPageSource
 import com.bubblereader.comic.ComicPageSourceFactory
+import com.bubblereader.data.FileHash
 import com.bubblereader.data.db.BubbleReaderDatabase
 import com.bubblereader.data.db.ComicEntity
 import com.bubblereader.data.model.ProcessingStatus
@@ -106,8 +107,9 @@ class ComicScanWorker(
                 return
             }
             val latest = db.comicDao().getComicById(comicId) ?: return
-            if (latest.pageCount != pageCount) {
-                db.comicDao().updateComic(latest.copy(pageCount = pageCount))
+            val hash = latest.contentHash.ifBlank { runCatching { FileHash.sha256(file) }.getOrDefault("") }
+            if (latest.pageCount != pageCount || (hash.isNotBlank() && latest.contentHash.isBlank())) {
+                db.comicDao().updateComic(latest.copy(pageCount = pageCount, contentHash = hash))
             }
             db.comicDao().updateProgress(
                 comicId = comicId,

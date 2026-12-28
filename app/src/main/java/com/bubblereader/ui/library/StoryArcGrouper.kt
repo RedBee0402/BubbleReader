@@ -33,6 +33,7 @@ object StoryArcGrouper {
                     seriesNames.size == 2 -> seriesNames.joinToString(", ")
                     else -> "${seriesNames.first()} +${seriesNames.size - 1}"
                 }
+                val ranges = grouped.mapNotNull { arcIssueRange(it) }
                 LibraryShelfEntry.Arc(
                     arcKey = key,
                     title = sorted.first().storyArc,
@@ -48,6 +49,8 @@ object StoryArcGrouper {
                             chronologyMonth = comic.chronologyMonth,
                         )
                     },
+                    issueRangeStart = ranges.minOfOrNull { it.first } ?: 0,
+                    issueRangeEnd = ranges.maxOfOrNull { it.second } ?: 0,
                 )
             }
 
@@ -80,6 +83,46 @@ object StoryArcGrouper {
             number.toString().trimEnd('0').trimEnd('.')
         }
         return "#$formatted"
+    }
+
+    /**
+     * Inclusive issue range of the whole story arc as confirmed by the open-source infobox
+     * (e.g. #129–138). Returns null when the source did not provide a range, so the app never
+     * invents "missing" issues for unverified arcs.
+     */
+    private fun arcIssueRange(comic: ComicEntity): Pair<Int, Int>? {
+        val start = comic.arcIssueRangeStart
+        val end = comic.arcIssueRangeEnd
+        return if (start > 0 && end >= start) start to end else null
+    }
+
+    fun issueNumberFor(comic: ComicEntity): Int? {
+        val n = comic.issueNumber
+        if (n > 0.0 && n % 1.0 == 0.0) return n.toInt()
+        val label = buildIssueLabel(comic)
+        return Regex("""#\s*(\d+)""").find(label)?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    /**
+     * Issue numbers that belong to the verified arc range but are not present in the library.
+     * Never blocks reading; used only for a soft "для полноты истории не хватает…" hint.
+     */
+    fun findMissingArcIssueNumbers(
+        issues: List<ArcIssueItem>,
+        issueRangeStart: Int,
+        issueRangeEnd: Int,
+        maxRange: Int = 100,
+    ): List<Int> {
+        if (issueRangeStart <= 0 || issueRangeEnd < issueRangeStart) return emptyList()
+        if (issueRangeEnd - issueRangeStart > maxRange) return emptyList()
+        val present = issues.mapNotNull { issueNumberFor(it.comic) }.toSet()
+        return (issueRangeStart..issueRangeEnd).filter { it !in present }
+    }
+
+    fun formatMissingIssues(missing: List<String>, maxItems: Int = 6): String {
+        if (missing.isEmpty()) return ""
+        if (missing.size <= maxItems) return missing.joinToString(", ")
+        return missing.take(maxItems).joinToString(", ") + " и ещё ${missing.size - maxItems}"
     }
 
     private val chronologyComparator: Comparator<ComicEntity> = Comparator { a, b ->

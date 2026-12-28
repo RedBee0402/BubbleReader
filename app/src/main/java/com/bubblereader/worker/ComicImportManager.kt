@@ -15,11 +15,13 @@ import com.bubblereader.comic.CbrPageSource
 import com.bubblereader.comic.ComicFormatDetector
 import com.bubblereader.comic.ComicPageSourceFactory
 import com.bubblereader.comic.NaturalSortComparator
+import com.bubblereader.data.FileHash
 import com.bubblereader.data.db.BubbleReaderDatabase
 import com.bubblereader.data.db.ComicEntity
 import com.bubblereader.data.model.ProcessingStatus
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
+import com.bubblereader.data.organization.OrganizationText
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -29,10 +31,22 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+
+data class RestoredComicNotice(
+    val title: String,
+    val previousPage: Int,
+    val totalPages: Int,
+    val wasCompleted: Boolean,
+    val wasRead: Boolean,
+    val wasFavorite: Boolean = false,
+)
 
 class ComicImportManager(
     context: Context,
@@ -40,6 +54,9 @@ class ComicImportManager(
 ) {
     private val appContext = context.applicationContext
     private val comicDao = database.comicDao()
+    private val deletedComicDao = database.deletedComicDao()
+    private val _restoredNotices = MutableSharedFlow<RestoredComicNotice>(extraBufferCapacity = 32)
+    val restoredNotices: SharedFlow<RestoredComicNotice> = _restoredNotices.asSharedFlow()
     private val comicsDir = File(appContext.filesDir, "comics").apply { mkdirs() }
     private val coversDir = File(appContext.filesDir, "covers").apply { mkdirs() }
     private val workManager = WorkManager.getInstance(appContext)
@@ -113,38 +130,6 @@ class ComicImportManager(
         }
     }
 
-    /** Imports an already downloaded local file (OPDS/Komga) and removes the temporary source. */
-    suspend fun importDownloadedFile(
-        sourceFile: File,
-        title: String,
-        fallbackFormat: String,
-        readingDirection: ReadingDirection = ReadingDirection.LTR,
-        readingMode: ReadingMode = ReadingMode.PAGED,
-    ): Result<Long> = withContext(Dispatchers.IO) {
-        val extension = extensionFor(fallbackFormat)
-        val fileId = UUID.randomUUID().toString()
-        val destFile = File(comicsDir, "$fileId.$extension")
-        val coverFile = File(coversDir, "$fileId.jpg")
-        try {
-            sourceFile.copyTo(destFile, overwrite = true)
-            sourceFile.delete()
-            registerImportedFile(
-                destFile = destFile,
-                coverFile = coverFile,
-                title = title.trim().ifBlank { sourceFile.nameWithoutExtension },
-                fallbackFormat = fallbackFormat,
-                readingDirection = readingDirection,
-                readingMode = readingMode,
-            )
-        } catch (ce: CancellationException) {
-            cleanupFailedImport(destFile, coverFile)
-            throw ce
-        } catch (t: Throwable) {
-            cleanupFailedImport(destFile, coverFile)
-            Result.failure(t)
-        }
-    }
-
     private suspend fun registerImportedFile(
         destFile: File,
         coverFile: File,
@@ -172,6 +157,13 @@ class ComicImportManager(
             }
             count
         }
+        val contentHash = runCatching { FileHash.sha256(destFile) }.getOrDefault("")
+        val normalizedTitle = OrganizationText.normalize(title)
+        // Recognise a previously deleted comic by file hash, with title+pageCount as a fallback.
+        val tombstone = (if (contentHash.isNotBlank()) deletedComicDao.findByHash(contentHash) else null)
+            ?: deletedComicDao.findByTitleAndPageCount(normalizedTitle, pageCount)
+        val restoredPage = tombstone?.lastReadPage?.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) ?: 0
+        val restoredCompleted = tombstone?.isCompleted == true
         val entity = ComicEntity(
             title = title,
             localFilePath = destFile.absolutePath,
@@ -183,10 +175,37 @@ class ComicImportManager(
             processingStatus = ProcessingStatus.QUEUED,
             processedPages = 0,
             estimatedSecondsRemaining = 1,
-            lastReadPage = 0,
+            lastReadPage = restoredPage,
+            isCompleted = restoredCompleted,
+            isFavorite = tombstone?.isFavorite == true,
+            seriesName = tombstone?.seriesName.orEmpty(),
+            issueNumber = tombstone?.issueNumber ?: 0.0,
+            storyArc = tombstone?.storyArc.orEmpty(),
+            storyArcKey = tombstone?.storyArcKey.orEmpty(),
+            arcStartYear = tombstone?.arcStartYear ?: 0,
+            arcStartMonth = tombstone?.arcStartMonth ?: 0,
+            chronologyYear = tombstone?.chronologyYear ?: 0,
+            chronologyMonth = tombstone?.chronologyMonth ?: 0,
+            contentHash = contentHash,
             createdAt = nextMonotonicTimestamp(),
         )
         val comicId = comicDao.insertComic(entity)
+        if (tombstone != null) {
+            if (tombstone.wasRead) {
+                runCatching {
+                    deletedComicDao.update(tombstone.copy(restoreCount = tombstone.restoreCount + 1))
+                }
+            }
+            val notice = RestoredComicNotice(
+                title = title,
+                previousPage = restoredPage,
+                totalPages = pageCount,
+                wasCompleted = restoredCompleted,
+                wasRead = tombstone.wasRead || restoredCompleted,
+                wasFavorite = tombstone.isFavorite,
+            )
+            _restoredNotices.tryEmit(notice)
+        }
         try {
             enqueueQueueProcessing()
         } catch (ce: CancellationException) {

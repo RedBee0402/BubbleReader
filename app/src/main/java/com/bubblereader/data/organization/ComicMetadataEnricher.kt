@@ -165,6 +165,8 @@ class ComicMetadataEnricher(
             storyArcKey = plan.storyArcKey,
             arcStartYear = plan.arcStartYear,
             arcStartMonth = plan.arcStartMonth,
+            arcIssueRangeStart = plan.arcIssueRangeStart,
+            arcIssueRangeEnd = plan.arcIssueRangeEnd,
             chronologyYear = plan.chronologyYear,
             chronologyMonth = plan.chronologyMonth,
             metadataStatus = plan.status,

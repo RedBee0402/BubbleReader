@@ -19,6 +19,8 @@ class StoryArcGrouperTest {
         arcYear: Int = 0,
         chronoYear: Int = 0,
         chronoMonth: Int = 0,
+        rangeStart: Int = 0,
+        rangeEnd: Int = 0,
     ) = ComicEntity(
         id = id,
         title = title,
@@ -33,6 +35,8 @@ class StoryArcGrouperTest {
         storyArc = arc,
         storyArcKey = arcKey,
         arcStartYear = arcYear,
+        arcIssueRangeStart = rangeStart,
+        arcIssueRangeEnd = rangeEnd,
         chronologyYear = chronoYear,
         chronologyMonth = chronoMonth,
         metadataStatus = if (arc.isNotBlank()) MetadataStatus.VERIFIED else MetadataStatus.LOCAL,
@@ -78,6 +82,45 @@ class StoryArcGrouperTest {
         val arc = entries.single() as LibraryShelfEntry.Arc
         assertEquals(2, arc.totalCount)
         assertEquals("Amazing Spider-Man, X-Men", arc.seriesLabel)
+    }
+
+    @Test
+    fun arcReportsMissingIssuesFromConfirmedInfoboxRange() {
+        val comics = listOf(
+            comic(1, "Uncanny X-Men #129", "Uncanny X-Men", 129.0, "The Dark Phoenix Saga", "dark|1980", 1980, 1980, 1, rangeStart = 129, rangeEnd = 138),
+            comic(2, "Uncanny X-Men #130", "Uncanny X-Men", 130.0, "The Dark Phoenix Saga", "dark|1980", 1980, 1980, 2, rangeStart = 129, rangeEnd = 138),
+            comic(3, "Uncanny X-Men #138", "Uncanny X-Men", 138.0, "The Dark Phoenix Saga", "dark|1980", 1980, 1980, 10, rangeStart = 129, rangeEnd = 138),
+        )
+        val arc = StoryArcGrouper.organize(comics).single() as LibraryShelfEntry.Arc
+        assertEquals("#129–#138", arc.issueRangeLabel)
+        assertEquals((131..137).toList(), arc.missingIssueNumbers)
+        assertEquals("#131", arc.missingIssues.first())
+        assertEquals("#131, #132, #133, #134, #135, #136 и ещё 1", StoryArcGrouper.formatMissingIssues(arc.missingIssues))
+        // Reading is never blocked: all three comics are still present and readable.
+        assertEquals(3, arc.totalCount)
+        assertTrue(arc.missingIssues.isNotEmpty())
+    }
+
+    @Test
+    fun completeArcHasNoMissingIssues() {
+        val comics = listOf(
+            comic(1, "Uncanny X-Men #129", "Uncanny X-Men", 129.0, "The Dark Phoenix Saga", "dark|1980", 1980, 1980, 1, rangeStart = 129, rangeEnd = 130),
+            comic(2, "Uncanny X-Men #130", "Uncanny X-Men", 130.0, "The Dark Phoenix Saga", "dark|1980", 1980, 1980, 2, rangeStart = 129, rangeEnd = 130),
+        )
+        val arc = StoryArcGrouper.organize(comics).single() as LibraryShelfEntry.Arc
+        assertEquals("#129–#130", arc.issueRangeLabel)
+        assertTrue(arc.missingIssues.isEmpty())
+    }
+
+    @Test
+    fun arcWithoutConfirmedRangeNeverInventsMissingIssues() {
+        val comics = listOf(
+            comic(1, "Uncanny X-Men #129", "Uncanny X-Men", 129.0, "Some Arc", "some|1980", 1980, 1980, 1),
+            comic(2, "Uncanny X-Men #135", "Uncanny X-Men", 135.0, "Some Arc", "some|1980", 1980, 1980, 2),
+        )
+        val arc = StoryArcGrouper.organize(comics).single() as LibraryShelfEntry.Arc
+        assertEquals("", arc.issueRangeLabel)
+        assertTrue(arc.missingIssues.isEmpty())
     }
 
     @Test

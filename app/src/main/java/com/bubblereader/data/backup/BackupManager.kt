@@ -107,6 +107,9 @@ class BackupManager(private val database: BubbleReaderDatabase) {
                 storyArcKey = obj.optString("storyArcKey", target.storyArcKey),
                 arcStartYear = obj.optInt("arcStartYear", target.arcStartYear),
                 arcStartMonth = obj.optInt("arcStartMonth", target.arcStartMonth),
+                arcIssueRangeStart = obj.optInt("arcIssueRangeStart", target.arcIssueRangeStart),
+                arcIssueRangeEnd = obj.optInt("arcIssueRangeEnd", target.arcIssueRangeEnd),
+                contentHash = obj.optString("contentHash", target.contentHash),
                 chronologyYear = obj.optInt("chronologyYear", target.chronologyYear),
                 chronologyMonth = obj.optInt("chronologyMonth", target.chronologyMonth),
                 metadataStatus = enumOrDefault(obj.optString("metadataStatus"), target.metadataStatus),
@@ -185,6 +188,9 @@ class BackupManager(private val database: BubbleReaderDatabase) {
         put("storyArcKey", storyArcKey)
         put("arcStartYear", arcStartYear)
         put("arcStartMonth", arcStartMonth)
+        put("arcIssueRangeStart", arcIssueRangeStart)
+        put("arcIssueRangeEnd", arcIssueRangeEnd)
+        put("contentHash", contentHash)
         put("chronologyYear", chronologyYear)
         put("chronologyMonth", chronologyMonth)
         put("metadataStatus", metadataStatus.name)

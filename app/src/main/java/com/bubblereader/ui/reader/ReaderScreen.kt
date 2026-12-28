@@ -1988,6 +1988,17 @@ private fun ComicInfoDialog(metadata: ComicMetadata?, comic: ComicEntity?, onDis
                         comic.storyArc.ifBlank { "сюжетная арка не определена" } +
                             if (comic.arcStartYear > 0) " (${comic.arcStartYear})" else "",
                     )
+                    if (comic.arcIssueRangeStart > 0 && comic.arcIssueRangeEnd >= comic.arcIssueRangeStart) {
+                        val range = if (comic.arcIssueRangeStart == comic.arcIssueRangeEnd) {
+                            "#${comic.arcIssueRangeStart}"
+                        } else {
+                            "#${comic.arcIssueRangeStart}–#${comic.arcIssueRangeEnd}"
+                        }
+                        InfoRow(
+                            "Выпуски арки",
+                            "$range • если каких-то выпусков нет в библиотеке, подсказка появится на карточке истории; чтение доступно",
+                        )
+                    }
                     val issue = if (comic.issueNumber > 0.0) {
                         val n = if (comic.issueNumber % 1.0 == 0.0) comic.issueNumber.toInt().toString() else comic.issueNumber.toString()
                         " #$n"
