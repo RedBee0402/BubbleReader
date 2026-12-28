@@ -133,11 +133,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     val uris = ArrayList<Uri>()
                     val queue = ArrayDeque<DocumentFile>()
                     queue.add(root)
-                    while (queue.isNotEmpty() && uris.size < MAX_FOLDER_FILES) {
+                    // No artificial cap: scan the whole selected tree and import every comic found.
+                    while (queue.isNotEmpty()) {
                         val dir = queue.removeFirst()
                         val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
                         for (child in children) {
-                            if (uris.size >= MAX_FOLDER_FILES) break
                             if (child.isDirectory) {
                                 queue.add(child)
                             } else if (child.isFile && isSupportedArchiveName(child.name)) {
@@ -368,7 +368,4 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    companion object {
-        private const val MAX_FOLDER_FILES = 400
-    }
 }
