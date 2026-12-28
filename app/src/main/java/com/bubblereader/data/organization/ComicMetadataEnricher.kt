@@ -139,18 +139,23 @@ class ComicMetadataEnricher(
         val outcome = try {
             wikipedia.lookup(query)
         } catch (t: Throwable) {
-            WikiLookupOutcome(arc = null, series = null, language = "en", networkError = t.message ?: "сетевая ошибка")
+            WikiLookupOutcome(arc = null, series = null, language = "en", networkError = describeNetworkError(t))
         }
-        val networkFailed = outcome.networkError != null && outcome.arc == null && outcome.series == null
-        val openLibraryInfo = if (!networkFailed && outcome.arc == null && outcome.series == null) {
+        val wikiFailed = outcome.networkError != null && outcome.arc == null && outcome.series == null
+        // OpenLibrary is queried even when Wikipedia failed: one blocked/slow endpoint must not
+        // turn a working internet connection into "нет связи с источником".
+        val openLibraryOutcome = if (outcome.arc == null && outcome.series == null) {
             try {
                 openLibrary.lookup(query)
-            } catch (_: Throwable) {
-                null
+            } catch (t: Throwable) {
+                OpenLibraryLookupOutcome(error = describeNetworkError(t))
             }
         } else {
-            null
+            OpenLibraryLookupOutcome()
         }
+        val openLibraryInfo = openLibraryOutcome.info
+        // Total network failure only if Wikipedia AND OpenLibrary both failed and found nothing.
+        val networkFailed = wikiFailed && openLibraryInfo == null && openLibraryOutcome.error != null
         val plan = ComicOrganizationPlanner.plan(
             query = query,
             arc = outcome.arc,
@@ -158,6 +163,17 @@ class ComicMetadataEnricher(
             openLibrary = openLibraryInfo,
             networkFailed = networkFailed,
         )
+        val errorNote = when {
+            networkFailed ->
+                " [Википедия: ${outcome.networkError}; OpenLibrary: ${openLibraryOutcome.error}]"
+            wikiFailed && openLibraryInfo != null ->
+                " [Википедия недоступна: ${outcome.networkError}; использован OpenLibrary]"
+            wikiFailed && openLibraryOutcome.error == null ->
+                " [Википедия недоступна: ${outcome.networkError}; OpenLibrary совпадений не дала]"
+            openLibraryOutcome.error != null && openLibraryInfo == null ->
+                " • OpenLibrary недоступен: ${openLibraryOutcome.error}"
+            else -> ""
+        }
         val updated = comic.copy(
             seriesName = plan.seriesName,
             issueNumber = plan.issueNumber,
@@ -171,7 +187,7 @@ class ComicMetadataEnricher(
             chronologyMonth = plan.chronologyMonth,
             metadataStatus = plan.status,
             metadataSource = plan.source,
-            metadataNote = plan.note,
+            metadataNote = (plan.note + errorNote).take(360),
             metadataCheckedAt = System.currentTimeMillis(),
         )
         return updated to plan.status
