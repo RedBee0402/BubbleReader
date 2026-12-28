@@ -18,9 +18,11 @@ import com.bubblereader.comic.NaturalSortComparator
 import com.bubblereader.data.FileHash
 import com.bubblereader.data.db.BubbleReaderDatabase
 import com.bubblereader.data.db.ComicEntity
+import com.bubblereader.data.model.MetadataStatus
 import com.bubblereader.data.model.ProcessingStatus
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
+import com.bubblereader.data.organization.FolderHints
 import com.bubblereader.data.organization.OrganizationText
 import java.io.File
 import java.io.FileOutputStream
@@ -62,8 +64,9 @@ class ComicImportManager(
     private val workManager = WorkManager.getInstance(appContext)
     private val enqueueMutex = Mutex()
     private val lastCreatedTimestamp = AtomicLong(0L)
+    private val updatedFolderPathCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
-    fun inspectPickedUri(uri: Uri): PendingComicImport? {
+    fun inspectPickedUri(uri: Uri, folderPath: String = ""): PendingComicImport? {
         val displayName = resolveDisplayName(uri) ?: "Без названия"
         val mimeType = runCatching { appContext.contentResolver.getType(uri) }.getOrNull().orEmpty()
         val format = ComicFormatDetector.detectFromMetadata(displayName, mimeType)
@@ -74,15 +77,30 @@ class ComicImportManager(
             .replace('_', ' ')
             .trim()
             .ifBlank { "Без названия" }
-        return PendingComicImport(uri = uri, suggestedTitle = suggestedTitle, format = format)
+        return PendingComicImport(
+            uri = uri,
+            suggestedTitle = suggestedTitle,
+            format = format,
+            folderPath = FolderHints.normalizePath(folderPath),
+        )
     }
 
     suspend fun inspectPickedUris(uris: List<Uri>): BatchUriInspection = withContext(Dispatchers.IO) {
-        val uniqueUris = uris.distinct()
-        val valid = ArrayList<PendingComicImport>(uniqueUris.size)
+        inspectItems(uris.distinct().map { PickedFolderComic(it, "") })
+    }
+
+    /** Inspects files discovered in a folder tree, preserving each file's relative folder path. */
+    suspend fun inspectPickedFolderFiles(files: List<PickedFolderComic>): BatchUriInspection = withContext(Dispatchers.IO) {
+        val unique = LinkedHashMap<Uri, PickedFolderComic>()
+        files.forEach { unique.putIfAbsent(it.uri, it) }
+        inspectItems(unique.values.toList())
+    }
+
+    private suspend fun inspectItems(files: List<PickedFolderComic>): BatchUriInspection {
+        val valid = ArrayList<PendingComicImport>(files.size)
         var skipped = 0
-        for (uri in uniqueUris) {
-            val inspected = inspectPickedUri(uri)
+        for (file in files) {
+            val inspected = inspectPickedUri(file.uri, file.folderPath)
             if (inspected != null) {
                 valid.add(inspected)
             } else {
@@ -90,8 +108,11 @@ class ComicImportManager(
             }
             yield()
         }
-        valid.sortWith { a, b -> NaturalSortComparator.compare(a.suggestedTitle, b.suggestedTitle) }
-        BatchUriInspection(validItems = valid, skippedCount = skipped)
+        valid.sortWith { a, b ->
+            val folderCompare = a.folderPath.lowercase(Locale.ROOT).compareTo(b.folderPath.lowercase(Locale.ROOT))
+            if (folderCompare != 0) folderCompare else NaturalSortComparator.compare(a.suggestedTitle, b.suggestedTitle)
+        }
+        return BatchUriInspection(validItems = valid, skippedCount = skipped)
     }
 
     suspend fun importComic(
@@ -120,6 +141,7 @@ class ComicImportManager(
                 fallbackFormat = pending.format,
                 readingDirection = readingDirection,
                 readingMode = readingMode,
+                folderPath = pending.folderPath,
             )
         } catch (ce: CancellationException) {
             cleanupFailedImport(destFile, coverFile)
@@ -137,6 +159,7 @@ class ComicImportManager(
         fallbackFormat: String,
         readingDirection: ReadingDirection,
         readingMode: ReadingMode,
+        folderPath: String = "",
     ): Result<Long> {
         val actualFormat = ComicFormatDetector.detectFromFile(destFile) ?: fallbackFormat
         val pageCount = ComicPageSourceFactory.open(destFile, actualFormat, appContext.cacheDir).use { source ->
@@ -158,6 +181,36 @@ class ComicImportManager(
             count
         }
         val contentHash = runCatching { FileHash.sha256(destFile) }.getOrDefault("")
+        val normalizedFolderPath = FolderHints.normalizePath(folderPath)
+        // Re-importing a file that is already in the library must not create a duplicate.
+        // If it now comes from a folder tree, refresh the stored folder path and re-run
+        // organization so the folder hierarchy is taken into account for the existing entry.
+        if (contentHash.isNotBlank()) {
+            val existingComic = comicDao.getComicByContentHash(contentHash)
+            if (existingComic != null) {
+                if (normalizedFolderPath.isNotBlank() && normalizedFolderPath != existingComic.sourceFolderPath) {
+                    comicDao.updateComic(
+                        existingComic.copy(
+                            sourceFolderPath = normalizedFolderPath,
+                            metadataStatus = MetadataStatus.LOCAL,
+                            metadataSource = "",
+                            metadataNote = "Структура папок обновлена — ожидает повторной проверки",
+                            metadataCheckedAt = 0L,
+                            storyArc = "",
+                            storyArcKey = "",
+                            arcStartYear = 0,
+                            arcStartMonth = 0,
+                            arcIssueRangeStart = 0,
+                            arcIssueRangeEnd = 0,
+                        )
+                    )
+                    updatedFolderPathCounter.incrementAndGet()
+                    runCatching { ComicEnrichmentWorker.enqueue(appContext) }
+                }
+                cleanupFailedImport(destFile, coverFile)
+                return Result.success(existingComic.id)
+            }
+        }
         val normalizedTitle = OrganizationText.normalize(title)
         // Recognise a previously deleted comic by file hash, with title+pageCount as a fallback.
         val tombstone = (if (contentHash.isNotBlank()) deletedComicDao.findByHash(contentHash) else null)
@@ -187,6 +240,7 @@ class ComicImportManager(
             chronologyYear = tombstone?.chronologyYear ?: 0,
             chronologyMonth = tombstone?.chronologyMonth ?: 0,
             contentHash = contentHash,
+            sourceFolderPath = normalizedFolderPath.ifBlank { tombstone?.sourceFolderPath.orEmpty() },
             createdAt = nextMonotonicTimestamp(),
         )
         val comicId = comicDao.insertComic(entity)
@@ -238,6 +292,7 @@ class ComicImportManager(
         if (items.isEmpty()) {
             return@withContext BatchImportResult(emptyList(), emptyList())
         }
+        updatedFolderPathCounter.set(0)
         val importedIds = ArrayList<Long>(items.size)
         val failedTitles = ArrayList<String>()
         items.forEachIndexed { index, item ->
@@ -252,7 +307,11 @@ class ComicImportManager(
                 .onFailure { failedTitles.add(resolvedTitle) }
             yield()
         }
-        BatchImportResult(importedComicIds = importedIds, failedTitles = failedTitles)
+        BatchImportResult(
+            importedComicIds = importedIds,
+            failedTitles = failedTitles,
+            updatedFolderPaths = updatedFolderPathCounter.get(),
+        )
     }
 
     suspend fun enqueueReindex(comicId: Long) = withContext(Dispatchers.IO) {

@@ -39,6 +39,8 @@ data class ComicEntity(
     val arcIssueRangeEnd: Int = 0,
     /** SHA-256 of the imported comic file; used to recognise re-imported deleted comics. */
     val contentHash: String = "",
+    /** Relative folder path at import time, e.g. "Marvel/Uncanny X-Men/Dark Phoenix Saga". */
+    val sourceFolderPath: String = "",
     val chronologyYear: Int = 0,
     val chronologyMonth: Int = 0,
     val metadataStatus: MetadataStatus = MetadataStatus.LOCAL,

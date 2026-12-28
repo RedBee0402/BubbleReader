@@ -1046,7 +1046,7 @@ private fun ComicShelfGrid(
                                 )
                             }
                         } else {
-                            item(key = entry.stableKey, span = { GridItemSpan(1) }, contentType = "arc_card") {
+                            item(key = entry.stableKey, span = { GridItemSpan(maxLineSpan) }, contentType = "arc_row") {
                                 StoryArcCard(
                                     arc = entry,
                                     onClick = { onToggleRunExpanded(entry.stableKey) },
@@ -1282,80 +1282,69 @@ private fun StoryArcCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
+    val source = arc.issues.firstOrNull { it.comic.metadataSource.isNotBlank() }?.comic?.metadataSource.orEmpty()
+    // Compact closed row: small cover on the left + arc title/metadata on the right.
+    // Visually the closed sibling of ExpandedArcHeader (which opens on tap).
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 1.dp,
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Spacing.m)
-                .height(4.dp)
-                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                .background(MaterialTheme.colorScheme.tertiaryContainer),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Spacing.s)
-                .height(4.dp)
-                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                .background(MaterialTheme.colorScheme.secondaryContainer),
-        )
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(MaterialTheme.shapes.large)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ),
+                .padding(start = Spacing.s, top = Spacing.s, bottom = Spacing.s, end = Spacing.s),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.m),
         ) {
-            Column {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.72f)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                ) {
-                    ComicCoverArt(comic = arc.coverComic, grayscale = arc.isFullyCompleted)
+            Box(
+                modifier = Modifier
+                    .width(58.dp)
+                    .height(78.dp)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            ) {
+                ComicCoverArt(comic = arc.coverComic, grayscale = arc.isFullyCompleted)
+                if (arc.startYear > 0) {
                     Surface(
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(Spacing.s),
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            .align(Alignment.BottomStart)
+                            .padding(3.dp),
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = MaterialTheme.colorScheme.inverseSurface,
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                        ) {
-                            Icon(Icons.Rounded.AutoStories, contentDescription = null, modifier = Modifier.size(12.dp))
-                            Text("История", maxLines = 1, style = monoSmallStyle())
-                        }
+                        Text(
+                            text = arc.startYear.toString(),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            style = monoSmallStyle(),
+                            maxLines = 1,
+                        )
                     }
-                    if (arc.issues.any { it.comic.isFavorite }) {
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(Spacing.s),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Star,
-                                contentDescription = "Есть избранные выпуски",
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.padding(5.dp).size(15.dp),
-                            )
-                        }
-                    }
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                ) {
+                    Text(
+                        text = arc.title,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        modifier = Modifier.weight(1f),
+                    )
                     if (arc.completedCount > 0) {
                         Surface(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(Spacing.s),
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1364,66 +1353,79 @@ private fun StoryArcCard(
                                 text = if (arc.isFullyCompleted) "Прочитано" else "${arc.completedCount}/${arc.totalCount}",
                                 modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp),
                                 style = monoSmallStyle(),
-                            )
-                        }
-                    }
-                    if (arc.startYear > 0) {
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(Spacing.s),
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.inverseSurface,
-                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                        ) {
-                            Text(
-                                text = arc.startYear.toString(),
-                                modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp),
-                                style = monoSmallStyle(),
+                                maxLines = 1,
                             )
                         }
                     }
                 }
-                Column(
-                    modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
+                val metaParts = buildList {
+                    if (arc.startYear > 0) add(arc.startYear.toString())
+                    if (arc.seriesLabel.isNotBlank()) add(arc.seriesLabel)
+                    if (arc.issueRangeLabel.isNotBlank()) add(arc.issueRangeLabel)
+                    add("${arc.totalCount} вып.")
+                }
+                Text(
+                    text = metaParts.joinToString(" • "),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = monoSmallStyle(),
+                )
+                if (arc.missingIssues.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Не хватает: ${StoryArcGrouper.formatMissingIssues(arc.missingIssues, maxItems = 4)}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            style = monoSmallStyle(),
+                        )
+                    }
+                } else if (arc.issueRangeLabel.isNotBlank()) {
                     Text(
-                        text = arc.title,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        text = listOf(arc.seriesLabel, arc.issueRangeLabel, "${arc.totalCount} вып.")
-                            .filter { it.isNotBlank() }
-                            .joinToString(" • "),
+                        text = "Все выпуски ${arc.issueRangeLabel} на полке",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.secondary,
                         style = monoSmallStyle(),
                     )
-                    if (arc.missingIssues.isNotEmpty()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = "Не хватает: ${StoryArcGrouper.formatMissingIssues(arc.missingIssues, maxItems = 3)}",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.tertiary,
-                                style = monoSmallStyle(),
-                            )
-                        }
-                    }
                 }
+                if (source.isNotBlank()) {
+                    Text(
+                        text = "Проверено: $source",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = monoSmallStyle(),
+                    )
+                }
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                if (arc.issues.any { it.comic.isFavorite }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = "Есть избранные выпуски",
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = "Показать выпуски истории",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -1679,6 +1681,9 @@ private fun ComicOrganizationInfo(comic: ComicEntity) {
                 }
             }
             OrganizationInfoLine("Серия и выпуск", seriesLabel)
+            if (comic.sourceFolderPath.isNotBlank()) {
+                OrganizationInfoLine("Папка импорта", comic.sourceFolderPath)
+            }
             if (comic.arcIssueRangeStart > 0 && comic.arcIssueRangeEnd >= comic.arcIssueRangeStart) {
                 val range = if (comic.arcIssueRangeStart == comic.arcIssueRangeEnd) {
                     "#${comic.arcIssueRangeStart}"

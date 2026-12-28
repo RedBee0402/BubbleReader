@@ -17,6 +17,13 @@ data class EnrichmentQuery(
     val localYear: Int?,
     val localMonth: Int?,
     val publisher: String = "",
+    /** Folder-derived arc hint, e.g. "Dark Phoenix Saga" from ".../Dark Phoenix Saga/issue.cbz". */
+    val folderArcHint: String = "",
+    /** Folder-derived series hint, used only when neither ComicInfo.xml nor the file name has a series. */
+    val folderSeriesHint: String = "",
+    val folderPath: String = "",
+    /** True when [seriesName] itself came from the folder structure (no local/metadata series). */
+    val seriesFromFolder: Boolean = false,
 )
 
 data class WikiSearchPage(
@@ -151,6 +158,36 @@ object OrganizationText {
         return YEAR_REGEX.findAll(raw.orEmpty()).mapNotNull { it.value.toIntOrNull()?.takeIf { y -> y in 1850..2100 } }.toList()
     }
 
+    /** Formats an issue number as a human-readable label ("#130", "#1.5"). */
+    fun formatIssueLabel(issueNumber: Double): String {
+        if (issueNumber <= 0.0) return ""
+        return if (issueNumber % 1.0 == 0.0) {
+            "#${issueNumber.toInt()}"
+        } else {
+            "#${issueNumber.toString().trimEnd('0').trimEnd('.')}"
+        }
+    }
+
+    /**
+     * Extracts an issue number from file names that are just a number ("130.cbz", "001.cbz",
+     * "130 (Dark Phoenix).cbz"). Used only when a series is known from ComicInfo.xml or folders.
+     */
+    fun extractBareIssueNumber(rawTitle: String): Double? {
+        val cleaned = rawTitle
+            .replace('_', ' ')
+            .replace(Regex("""\s*(?:\([^)]*\)|\[[^\]]*\])\s*$"""), "")
+            .trim()
+        val match = Regex(
+            """^(?:#|no\.?|issue|выпуск)?\s*0*(\d{1,4})(?:\.(\d+))?(?:\s*[-–—:]\s*.+)?$""",
+            RegexOption.IGNORE_CASE,
+        ).matchEntire(cleaned) ?: return null
+        val whole = match.groupValues[1].toIntOrNull() ?: return null
+        if (whole !in 1..999) return null
+        val fraction = match.groupValues[2].takeIf { it.isNotBlank() }
+            ?.let { ".$it".toDoubleOrNull() } ?: 0.0
+        return whole + fraction
+    }
+
     /** Extracts the inclusive issue range of a story arc from infobox text like "The Uncanny X-Men #129–138". */
     fun parseIssueRange(rawText: String?): Pair<Int, Int>? {
         val text = rawText.orEmpty()
@@ -204,14 +241,28 @@ object ComicOrganizationPlanner {
 
     fun buildQuery(comic: ComicEntity, metadata: ComicMetadata?): EnrichmentQuery {
         val parsed = ComicRunGrouper.parseTitle(comic.title)
-        val seriesName = metadata?.series?.takeIf { it.isNotBlank() }
-            ?: parsed?.seriesTitle?.takeIf { it.isNotBlank() }
+        val metadataSeries = metadata?.series?.takeIf { it.isNotBlank() }
+        val parsedSeries = parsed?.seriesTitle?.takeIf { it.isNotBlank() }
+        val folderPath = FolderHints.normalizePath(comic.sourceFolderPath)
+        // Folder structure ("Marvel/Uncanny X-Men/Dark Phoenix Saga") is used as a local hint:
+        // it helps both metadata lookup and grouping when sources know nothing about the comic.
+        val folderHints = FolderHints.parse(folderPath, metadataSeries ?: parsedSeries.orEmpty())
+        val seriesName = metadataSeries
+            ?: parsedSeries
+            ?: folderHints.seriesHint.takeIf { it.isNotBlank() }
             ?: comic.title.substringBefore(" #").trim().ifBlank { comic.title }
-        val issueNumber = metadata?.number?.replace(',', '.')?.toDoubleOrNull()
+        val metadataNumber = metadata?.number?.replace(',', '.')?.toDoubleOrNull()
+        val issueNumber = metadataNumber
             ?: parsed?.issueNumber
+            ?: if (folderPath.isNotBlank() || metadataSeries != null) {
+                OrganizationText.extractBareIssueNumber(comic.title)
+            } else {
+                null
+            }
+            ?: comic.issueNumber.takeIf { it > 0.0 }
         val issueLabel = parsed?.issueLabel?.takeIf { it.isNotBlank() }
             ?: metadata?.number?.takeIf { it.isNotBlank() }?.let { "#$it" }
-            ?: ""
+            ?: OrganizationText.formatIssueLabel(issueNumber ?: 0.0)
         val titleHint = metadata?.title?.takeIf { it.isNotBlank() && !it.equals(comic.title, ignoreCase = true) }
             ?: OrganizationText.extractTitleHint(comic.title, seriesName, issueLabel)
         val coverDate = metadata?.coverDate.orEmpty()
@@ -226,6 +277,10 @@ object ComicOrganizationPlanner {
             localYear = coverYear,
             localMonth = coverMonth,
             publisher = metadata?.publisher.orEmpty(),
+            folderArcHint = folderHints.arcHint,
+            folderSeriesHint = folderHints.seriesHint,
+            folderPath = folderPath,
+            seriesFromFolder = metadataSeries == null && parsedSeries == null && folderHints.seriesHint.isNotBlank(),
         )
     }
 
@@ -242,16 +297,24 @@ object ComicOrganizationPlanner {
         openLibrary: OpenLibraryInfo?,
         networkFailed: Boolean,
     ): OrganizationResult {
-        val localArc = query.localArc.trim()
+        val comicInfoArc = query.localArc.trim()
+        val rawFolderArc = query.folderArcHint.trim()
+        // A folder like "X-Men" under "Uncanny X-Men #130" is the franchise/series, not an arc.
+        val folderArc = rawFolderArc.takeIf {
+            it.isNotBlank() && !FolderHints.matchesSeries(it, query.seriesName, series?.title.orEmpty())
+        }.orEmpty()
         val resolvedArc = when {
             arc != null -> arc.title.trim()
-            localArc.isNotBlank() -> localArc
+            comicInfoArc.isNotBlank() -> comicInfoArc
+            folderArc.isNotBlank() -> folderArc
             else -> ""
         }
+        val arcFromFolderOnly = arc == null && comicInfoArc.isBlank() && folderArc.isNotBlank()
         val arcStartYear = when {
             arc?.startYear != null && arc.startYear > 0 -> arc.startYear
-            resolvedArc.isNotBlank() -> query.localYear ?: 0
-            else -> 0
+            resolvedArc.isBlank() -> 0
+            arcFromFolderOnly -> 0 // stable folder-based key shared by every issue in the folder
+            else -> query.localYear ?: 0
         }
         val arcStartMonth = if (arc != null && (arc.startYear == arcStartYear || arc.startYear == null)) {
             arc.startMonth ?: 0
@@ -266,9 +329,15 @@ object ComicOrganizationPlanner {
         val chronologyMonth = query.localMonth
             ?: if (arcStartYear == chronologyYear) arcStartMonth.takeIf { it > 0 } ?: 0 else 0
         val seriesName = query.seriesName.ifBlank {
-            series?.title?.takeIf { it.isNotBlank() } ?: ""
+            series?.title?.takeIf { it.isNotBlank() }
+                ?: query.folderSeriesHint.takeIf { it.isNotBlank() }
+                ?: ""
         }
-        val arcKey = OrganizationText.arcKey(resolvedArc, arcStartYear)
+        val arcKey = when {
+            resolvedArc.isBlank() -> ""
+            arcFromFolderOnly -> OrganizationText.arcKey(folderArc, 0)
+            else -> OrganizationText.arcKey(resolvedArc, arcStartYear)
+        }
 
         val status: MetadataStatus
         val source: String
@@ -276,14 +345,24 @@ object ComicOrganizationPlanner {
         when {
             networkFailed -> {
                 status = MetadataStatus.ERROR
-                source = if (localArc.isNotBlank()) "ComicInfo.xml" else "—"
-                note = "Открытые источники недоступны; применена локальная сортировка"
+                source = buildList {
+                    if (comicInfoArc.isNotBlank()) add("ComicInfo.xml")
+                    if (folderArc.isNotBlank()) add("папка")
+                }.joinToString(" + ").ifEmpty { "—" }
+                note = buildString {
+                    append("Открытые источники недоступны; применена локальная сортировка")
+                    when {
+                        folderArc.isNotBlank() -> append(" (история из папки: $folderArc)")
+                        query.seriesFromFolder -> append(" (серия из папки: $seriesName)")
+                    }
+                }
             }
             arc != null -> {
                 status = MetadataStatus.VERIFIED
                 source = buildString {
                     append("Wikipedia: ").append(arc.title)
-                    if (localArc.isNotBlank()) append(" + ComicInfo.xml")
+                    if (comicInfoArc.isNotBlank()) append(" + ComicInfo.xml")
+                    if (folderArc.isNotBlank()) append(" + папка")
                 }
                 note = buildString {
                     if (arc.startYear != null) append("Арка подтверждена (${arc.startYear}")
@@ -298,13 +377,27 @@ object ComicOrganizationPlanner {
                         append(arc.issuesText.take(120))
                     }
                     if (isEmpty()) append("Сюжетная арка подтверждена по Википедии")
+                    if (folderArc.isNotBlank() && OrganizationText.normalize(folderArc) != OrganizationText.normalize(arc.title)) {
+                        append(" • подсказка из папки: $folderArc")
+                    }
                 }
             }
-            localArc.isNotBlank() -> {
+            comicInfoArc.isNotBlank() || folderArc.isNotBlank() -> {
                 status = MetadataStatus.PARTIAL
-                source = if (series != null) "ComicInfo.xml + Wikipedia (серия)" else "ComicInfo.xml"
+                val localSource = when {
+                    comicInfoArc.isNotBlank() && folderArc.isNotBlank() -> "ComicInfo.xml + папка"
+                    comicInfoArc.isNotBlank() -> "ComicInfo.xml"
+                    else -> "Папка"
+                }
+                source = if (series != null) "$localSource + Wikipedia (серия)" else localSource
                 note = buildString {
-                    append("Арка указана в ComicInfo.xml")
+                    if (comicInfoArc.isNotBlank()) append("Арка указана в ComicInfo.xml")
+                    else append("Сюжетная арка взята из структуры папок")
+                    if (folderArc.isNotBlank() && comicInfoArc.isNotBlank()) {
+                        append(" (подсказка из папки: $folderArc)")
+                    } else if (folderArc.isNotBlank() && query.folderPath.isNotBlank()) {
+                        append(" (${query.folderPath})")
+                    }
                     if (series != null) append("; серия подтверждена: ${series.title}")
                     else append("; внешнее подтверждение арки не найдено")
                 }
@@ -316,6 +409,15 @@ object ComicOrganizationPlanner {
                     append("Серия подтверждена")
                     if (series.startYear != null) append(" (с ${series.startYear})")
                     if (series.publisher.isNotBlank()) append(" • ${series.publisher}")
+                    append("; сюжетная арка не определена")
+                }
+            }
+            query.seriesFromFolder -> {
+                status = MetadataStatus.PARTIAL
+                source = if (openLibrary != null) "Папка + OpenLibrary: ${openLibrary.title}" else "Папка"
+                note = buildString {
+                    append("Серия взята из структуры папок (${query.folderPath.ifBlank { seriesName }})")
+                    if (openLibrary != null) append("; найдено издание в OpenLibrary")
                     append("; сюжетная арка не определена")
                 }
             }
@@ -456,12 +558,16 @@ object WikipediaPageMatcher {
     ): Int {
         var score = 0
         val titleText = OrganizationText.normalize(page.title + " " + displayTitle + " " + infoTitle)
-        if (query.localArc.isNotBlank()) {
-            val normLocal = OrganizationText.normalize(query.localArc)
+        val arcHint = query.localArc.ifBlank { query.folderArcHint }
+        val folderOnlyHint = query.localArc.isBlank() && query.folderArcHint.isNotBlank()
+        if (arcHint.isNotBlank()) {
+            val normLocal = OrganizationText.normalize(arcHint)
+            val directWeight = if (folderOnlyHint) 5 else 8
+            val overlapWeight = if (folderOnlyHint) 3 else 4
             if (normLocal.isNotBlank() && (titleText.contains(normLocal) || normLocal.contains(OrganizationText.normalize(displayTitle)))) {
-                score += 8
-            } else if (OrganizationText.tokenOverlap(query.localArc, page.title + " " + displayTitle) >= 0.65f) {
-                score += 4
+                score += directWeight
+            } else if (OrganizationText.tokenOverlap(arcHint, page.title + " " + displayTitle) >= 0.65f) {
+                score += overlapWeight
             }
         }
         if (query.issueTitle.isNotBlank() && OrganizationText.normalize(query.issueTitle).length >= 4) {
@@ -497,8 +603,21 @@ object WikipediaPageMatcher {
         if (issueNumber != null && issueNumber > 0.0) {
             if (OrganizationText.issueNumberInText(issuesText, issueNumber)) {
                 score += if (seriesMatched) 7 else 4
-            } else if (OrganizationText.issueNumberInText(page.wikitext.take(6000), issueNumber)) {
-                score += 2
+            } else {
+                if (OrganizationText.issueNumberInText(page.wikitext.take(6000), issueNumber)) {
+                    score += 2
+                }
+                // A folder hint alone must not attach unrelated story arcs to an issue that is
+                // outside the arc's confirmed range. Confirmed ComicInfo arcs keep the old scoring.
+                if (folderOnlyHint) {
+                    val range = OrganizationText.parseIssueRange(issuesText)
+                    if (range != null) {
+                        val inside = issueNumber % 1.0 == 0.0 && issueNumber.toInt() in range.first..range.second
+                        if (!inside) score -= 6
+                    } else {
+                        score -= 2
+                    }
+                }
             }
         }
         if (query.localYear != null && startYear != null && abs(query.localYear - startYear) <= 1) {

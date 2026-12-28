@@ -69,6 +69,27 @@ object ComicRunGrouper {
         return null
     }
 
+    /** Builds a run entry from stored metadata/folder series and issue number. */
+    fun parseFromMetadata(comic: ComicEntity): ParsedComicRun? {
+        val series = comic.seriesName.trim()
+        if (series.isBlank()) return null
+        val number = comic.issueNumber.takeIf { it > 0.0 } ?: return null
+        val runKey = normalizeRunKey(series)
+        if (runKey.isBlank()) return null
+        val token = if (number % 1.0 == 0.0) {
+            number.toInt().toString()
+        } else {
+            number.toString().trimEnd('0').trimEnd('.')
+        }
+        return ParsedComicRun(
+            seriesTitle = series,
+            runKey = runKey,
+            issueNumber = number,
+            rawIssueToken = token,
+            issueLabel = "#$token",
+        )
+    }
+
     fun groupAndSort(comics: List<ComicEntity>): List<LibraryShelfEntry> {
         if (comics.isEmpty()) return emptyList()
 
@@ -76,7 +97,9 @@ object ComicRunGrouper {
         val ungrouped = ArrayList<ComicEntity>()
 
         for (comic in comics) {
-            val parsed = parseTitle(comic.title)
+            // Fall back to metadata/folder-resolved series + issue number when the file name
+            // itself has no series/number (e.g. "001.cbz" inside "Uncanny X-Men/...").
+            val parsed = parseTitle(comic.title) ?: parseFromMetadata(comic)
             if (parsed != null) {
                 groupedByRunKey.getOrPut(parsed.runKey) { ArrayList() }.add(comic to parsed)
             } else {

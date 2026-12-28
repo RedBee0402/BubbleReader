@@ -288,6 +288,7 @@ class ComicRepository(
                     issueNumber = comic.issueNumber,
                     storyArc = comic.storyArc,
                     storyArcKey = comic.storyArcKey,
+                    sourceFolderPath = comic.sourceFolderPath,
                     arcStartYear = comic.arcStartYear,
                     arcStartMonth = comic.arcStartMonth,
                     chronologyYear = comic.chronologyYear,

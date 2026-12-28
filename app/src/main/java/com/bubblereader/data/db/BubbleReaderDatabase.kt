@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DeletedComicEntity::class,
         UnlockedAchievementEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -182,6 +182,13 @@ abstract class BubbleReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE comics ADD COLUMN sourceFolderPath TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE deleted_comics ADD COLUMN sourceFolderPath TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): BubbleReaderDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -196,7 +203,8 @@ abstract class BubbleReaderDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also { instance = it }

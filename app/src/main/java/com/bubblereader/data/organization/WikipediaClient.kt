@@ -49,7 +49,7 @@ class WikipediaClient(
             }
         }
 
-        val hasHints = query.localArc.isNotBlank() || query.issueTitle.isNotBlank()
+        val hasHints = query.localArc.isNotBlank() || query.folderArcHint.isNotBlank() || query.issueTitle.isNotBlank()
         outer@ for (lang in listOf("en", "ru")) {
             val queries = searchQueries(query, lang)
             if (queries.isEmpty()) continue
@@ -93,23 +93,25 @@ class WikipediaClient(
         val result = LinkedHashSet<String>()
         val series = query.seriesName.trim()
         val issueLabel = query.issueLabel.trim()
+        // ComicInfo.xml arc first; otherwise the folder-derived arc hint.
+        val arcHint = query.localArc.trim().ifBlank { query.folderArcHint.trim() }
         if (lang == "ru") {
-            if (query.localArc.isNotBlank()) result.add("\"${query.localArc}\" $series комикс")
-            if (query.issueTitle.isNotBlank()) result.add("\"${query.issueTitle}\" $series комикс")
+            if (arcHint.isNotBlank()) result.add("\"$arcHint\" $series комикс".replace(Regex("\\s+"), " ").trim())
+            if (query.issueTitle.isNotBlank()) result.add("\"${query.issueTitle}\" $series комикс".replace(Regex("\\s+"), " ").trim())
             return result.take(2)
         }
 
-        if (query.localArc.isNotBlank()) {
-            result.add("\"${query.localArc}\" $series comics")
+        if (arcHint.isNotBlank()) {
+            result.add("\"$arcHint\" $series comics".replace(Regex("\\s+"), " ").trim())
         }
         if (query.issueTitle.isNotBlank()) {
-            result.add("\"${query.issueTitle}\" $series comics")
+            result.add("\"${query.issueTitle}\" $series comics".replace(Regex("\\s+"), " ").trim())
         }
-        if (query.localArc.isBlank() && query.issueTitle.isBlank() && series.isNotBlank() && issueLabel.isNotBlank()) {
-            result.add("$series $issueLabel story arc")
+        if (arcHint.isBlank() && query.issueTitle.isBlank() && series.isNotBlank() && issueLabel.isNotBlank()) {
+            result.add("$series $issueLabel story arc".replace(Regex("\\s+"), " ").trim())
         }
         if (series.isNotBlank()) result.add("$series comics series")
-        if (query.localArc.isBlank() && query.issueTitle.isBlank() && series.isNotBlank() && issueLabel.isNotBlank()) {
+        if (arcHint.isBlank() && query.issueTitle.isBlank() && series.isNotBlank() && issueLabel.isNotBlank()) {
             result.add("$series $issueLabel story")
         }
         return result.take(3)
@@ -186,7 +188,7 @@ fun parseGeneratorSearchPages(json: String): List<WikiSearchPage> = WikipediaJso
 /** Keyless OpenLibrary search fallback for publication year and author hints. */
 class OpenLibraryClient {
     suspend fun lookup(query: EnrichmentQuery): OpenLibraryInfo? = withContext(Dispatchers.IO) {
-        val searchTerm = listOf(query.seriesName, query.localArc, query.issueTitle)
+        val searchTerm = listOf(query.seriesName, query.localArc, query.folderArcHint, query.issueTitle)
             .firstOrNull { it.isNotBlank() }
             ?.trim()
             ?: return@withContext null

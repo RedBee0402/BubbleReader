@@ -292,9 +292,14 @@ fun ImportComicDialog(
                                             style = MaterialTheme.typography.bodyMediumEmphasized
                                         )
                                         Text(
-                                            text = item.format,
+                                            text = if (item.folderPath.isNotBlank()) {
+                                                "${item.format} • ${item.folderPath}"
+                                            } else {
+                                                item.format
+                                            },
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             style = monoSmallStyle()
                                         )
                                     }

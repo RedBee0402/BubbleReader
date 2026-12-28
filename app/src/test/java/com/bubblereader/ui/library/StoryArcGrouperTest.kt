@@ -124,6 +124,19 @@ class StoryArcGrouperTest {
     }
 
     @Test
+    fun runGroupsByMetadataOrFolderSeriesWhenFileNamesAreJustNumbers() {
+        val comics = listOf(
+            comic(1, "001", series = "Uncanny X-Men", number = 1.0),
+            comic(2, "002", series = "Uncanny X-Men", number = 2.0),
+        )
+        val entries = StoryArcGrouper.organize(comics)
+        val run = entries.single() as LibraryShelfEntry.Run
+        assertEquals("Uncanny X-Men", run.title)
+        assertEquals(listOf("#1", "#2"), run.issues.map { it.parsed.issueLabel })
+        assertEquals(listOf(1.0, 2.0), run.issues.map { it.parsed.issueNumber })
+    }
+
+    @Test
     fun datedUnassignedSeriesAreOrderedAmongArcs() {
         val comics = listOf(
             comic(1, "Old Series #1", "Old Series", 1.0, chronoYear = 1975, chronoMonth = 3),

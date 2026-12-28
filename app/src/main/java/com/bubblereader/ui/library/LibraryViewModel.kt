@@ -15,6 +15,7 @@ import com.bubblereader.data.db.UnlockedAchievementEntity
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
 import com.bubblereader.data.organization.EnrichmentProgress
+import com.bubblereader.data.organization.FolderHints
 import com.bubblereader.data.stats.ReadingStats
 import com.bubblereader.data.stats.ReadingStatsCalculator
 import com.bubblereader.data.update.InstallResult
@@ -23,6 +24,7 @@ import com.bubblereader.worker.BatchImportProgress
 import com.bubblereader.worker.ComicEnrichmentWorker
 import com.bubblereader.worker.ComicQueuePlanner
 import com.bubblereader.worker.PendingComicImport
+import com.bubblereader.worker.PickedFolderComic
 import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
@@ -381,34 +383,37 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val root = DocumentFile.fromTreeUri(app, treeUri)
-                        ?: return@runCatching emptyList<Uri>()
-                    val uris = ArrayList<Uri>()
-                    val queue = ArrayDeque<DocumentFile>()
-                    queue.add(root)
+                        ?: return@runCatching emptyList<PickedFolderComic>()
+                    val rootName = runCatching { root.name }.getOrNull()?.trim().orEmpty()
+                    val files = ArrayList<PickedFolderComic>()
+                    // Each queue item carries its relative folder path, so a collection that is already
+                    // sorted into folders ("Marvel/X-Men/Dark Phoenix Saga/...") keeps that structure.
+                    val queue = ArrayDeque<Pair<DocumentFile, String>>()
+                    queue.add(root to FolderHints.normalizePath(rootName))
                     // No artificial cap: scan the whole selected tree and import every comic found.
                     while (queue.isNotEmpty()) {
-                        val dir = queue.removeFirst()
+                        val (dir, folderPath) = queue.removeFirst()
                         val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
                         for (child in children) {
                             if (child.isDirectory) {
-                                queue.add(child)
+                                queue.add(child to FolderHints.joinPath(folderPath, child.name))
                             } else if (child.isFile && isSupportedArchiveName(child.name)) {
-                                child.uri?.let { uris.add(it) }
+                                child.uri?.let { files.add(PickedFolderComic(it, folderPath)) }
                             }
                         }
                     }
-                    uris
+                    files
                 }
             }
-            val uris = result.getOrElse {
+            val files = result.getOrElse {
                 emitMessage("Не удалось прочитать папку: ${it.message ?: "ошибка доступа"}")
                 return@launch
             }
-            if (uris.isEmpty()) {
+            if (files.isEmpty()) {
                 emitMessage("В выбранной папке не найдено файлов .cbz, .cbr или .pdf.")
                 return@launch
             }
-            val inspection = importManager.inspectPickedUris(uris)
+            val inspection = importManager.inspectPickedFolderFiles(files)
             if (inspection.validItems.isEmpty()) {
                 emitMessage("В папке не найдено поддерживаемых комиксов.")
             } else {
@@ -461,6 +466,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 _pendingImports.value = emptyList()
                 val parts = ArrayList<String>()
                 if (result.importedComicIds.isNotEmpty()) parts.add("Добавлено: ${result.importedComicIds.size}")
+                if (result.updatedFolderPaths > 0) parts.add("Обновлено по папкам: ${result.updatedFolderPaths}")
                 if (result.failedTitles.isNotEmpty()) parts.add("Ошибок: ${result.failedTitles.size}")
                 emitMessage(parts.joinToString(" • ").ifBlank { "Импорт завершён." })
             } catch (e: CancellationException) {

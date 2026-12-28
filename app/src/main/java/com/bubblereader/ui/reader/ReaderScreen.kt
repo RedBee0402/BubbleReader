@@ -272,7 +272,8 @@ fun ReaderScreen(
     val readingDirection = comic?.readingDirection ?: ReadingDirection.LTR
     val hasOrganizationInfo = comic?.let { entity ->
         entity.storyArc.isNotBlank() || entity.seriesName.isNotBlank() ||
-            entity.chronologyYear > 0 || entity.metadataStatus != MetadataStatus.LOCAL
+            entity.chronologyYear > 0 || entity.metadataStatus != MetadataStatus.LOCAL ||
+            entity.sourceFolderPath.isNotBlank()
     } == true
     val hasLocalInfo = metadata != null || hasOrganizationInfo
     val activeChapter = remember(chapters, currentPage) {
@@ -1975,7 +1976,7 @@ private fun ComicInfoDialog(metadata: ComicMetadata?, comic: ComicEntity?, onDis
                     style = monoSmallStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (comic != null && (comic.storyArc.isNotBlank() || comic.metadataStatus != MetadataStatus.LOCAL || comic.seriesName.isNotBlank())) {
+                if (comic != null && (comic.storyArc.isNotBlank() || comic.metadataStatus != MetadataStatus.LOCAL || comic.seriesName.isNotBlank() || comic.sourceFolderPath.isNotBlank())) {
                     val statusLabel = when (comic.metadataStatus) {
                         MetadataStatus.LOCAL -> "ожидает проверки"
                         MetadataStatus.VERIFIED -> "подтверждено"
@@ -2004,6 +2005,9 @@ private fun ComicInfoDialog(metadata: ComicMetadata?, comic: ComicEntity?, onDis
                         " #$n"
                     } else ""
                     InfoRow("Серия и выпуск", comic.seriesName.ifBlank { "—" } + issue)
+                    if (comic.sourceFolderPath.isNotBlank()) {
+                        InfoRow("Папка импорта", comic.sourceFolderPath)
+                    }
                     val chrono = when {
                         comic.chronologyYear <= 0 -> "не определена"
                         comic.chronologyMonth in 1..12 -> {
@@ -2043,7 +2047,8 @@ private fun ComicInfoDialog(metadata: ComicMetadata?, comic: ComicEntity?, onDis
 
 private fun hasComicOrgFields(comic: ComicEntity): Boolean {
     return comic.storyArc.isNotBlank() || comic.seriesName.isNotBlank() ||
-        comic.metadataStatus != MetadataStatus.LOCAL || comic.chronologyYear > 0
+        comic.metadataStatus != MetadataStatus.LOCAL || comic.chronologyYear > 0 ||
+        comic.sourceFolderPath.isNotBlank()
 }
 
 @Composable

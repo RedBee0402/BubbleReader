@@ -25,6 +25,7 @@ data class DeletedComicEntity(
     val issueNumber: Double = 0.0,
     val storyArc: String = "",
     val storyArcKey: String = "",
+    val sourceFolderPath: String = "",
     val arcStartYear: Int = 0,
     val arcStartMonth: Int = 0,
     val chronologyYear: Int = 0,

@@ -28,6 +28,9 @@ interface ComicDao {
     @Query("SELECT * FROM comics WHERE localFilePath = :path LIMIT 1")
     suspend fun getComicByFilePath(path: String): ComicEntity?
 
+    @Query("SELECT * FROM comics WHERE contentHash = :hash AND contentHash != '' LIMIT 1")
+    suspend fun getComicByContentHash(hash: String): ComicEntity?
+
     @Query(
         "SELECT * FROM comics WHERE processingStatus IN (:processing, :queued) " +
             "ORDER BY CASE WHEN processingStatus = :processing THEN 0 ELSE 1 END, createdAt ASC, id ASC LIMIT 1"
