@@ -90,6 +90,8 @@ class BackupManager(private val database: BubbleReaderDatabase) {
                 skippedComics++
                 continue
             }
+            val restoredIssueNumber = obj.optDouble("issueNumber", target.issueNumber)
+                .takeIf { !it.isNaN() } ?: target.issueNumber
             val updated = target.copy(
                 title = obj.optString("title", target.title).ifBlank { target.title },
                 lastReadPage = obj.optInt("lastReadPage", target.lastReadPage)
@@ -99,6 +101,18 @@ class BackupManager(private val database: BubbleReaderDatabase) {
                 readingDirection = enumOrDefault(obj.optString("readingDirection"), target.readingDirection),
                 readingMode = enumOrDefault(obj.optString("readingMode"), target.readingMode),
                 chaptersScanned = target.chaptersScanned || obj.optBoolean("chaptersScanned", false),
+                seriesName = obj.optString("seriesName", target.seriesName),
+                issueNumber = restoredIssueNumber,
+                storyArc = obj.optString("storyArc", target.storyArc),
+                storyArcKey = obj.optString("storyArcKey", target.storyArcKey),
+                arcStartYear = obj.optInt("arcStartYear", target.arcStartYear),
+                arcStartMonth = obj.optInt("arcStartMonth", target.arcStartMonth),
+                chronologyYear = obj.optInt("chronologyYear", target.chronologyYear),
+                chronologyMonth = obj.optInt("chronologyMonth", target.chronologyMonth),
+                metadataStatus = enumOrDefault(obj.optString("metadataStatus"), target.metadataStatus),
+                metadataSource = obj.optString("metadataSource", target.metadataSource),
+                metadataNote = obj.optString("metadataNote", target.metadataNote),
+                metadataCheckedAt = obj.optLong("metadataCheckedAt", target.metadataCheckedAt),
             )
             comicDao.updateComic(updated)
             if (oldId >= 0L) idMap[oldId] = target.id
@@ -165,6 +179,18 @@ class BackupManager(private val database: BubbleReaderDatabase) {
         put("lastReadPage", lastReadPage)
         put("isCompleted", isCompleted)
         put("isFavorite", isFavorite)
+        put("seriesName", seriesName)
+        put("issueNumber", issueNumber)
+        put("storyArc", storyArc)
+        put("storyArcKey", storyArcKey)
+        put("arcStartYear", arcStartYear)
+        put("arcStartMonth", arcStartMonth)
+        put("chronologyYear", chronologyYear)
+        put("chronologyMonth", chronologyMonth)
+        put("metadataStatus", metadataStatus.name)
+        put("metadataSource", metadataSource)
+        put("metadataNote", metadataNote)
+        put("metadataCheckedAt", metadataCheckedAt)
         put("chaptersScanned", chaptersScanned)
         put("createdAt", createdAt)
     }

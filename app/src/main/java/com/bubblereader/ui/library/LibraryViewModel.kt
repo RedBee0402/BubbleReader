@@ -11,6 +11,7 @@ import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
 import com.bubblereader.data.opds.OpdsDownload
 import com.bubblereader.data.opds.OpdsFeed
+import com.bubblereader.data.organization.EnrichmentProgress
 import com.bubblereader.data.stats.ReadingStats
 import com.bubblereader.data.stats.ReadingStatsCalculator
 import com.bubblereader.worker.BatchImportProgress
@@ -69,6 +70,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val _opdsDownloadingTitle = MutableStateFlow<String?>(null)
     val opdsDownloadingTitle: StateFlow<String?> = _opdsDownloadingTitle.asStateFlow()
 
+    val enrichmentProgress: StateFlow<EnrichmentProgress> = app.enrichmentManager.progress
+
     private var inspectJob: Job? = null
 
     private fun emitMessage(message: String) {
@@ -77,6 +80,30 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun showMessage(message: String) {
         emitMessage(message)
+    }
+
+    /**
+     * Checks comics against Wikipedia/OpenLibrary and stores story arcs + chronology.
+     * [force] re-checks even already confirmed comics; otherwise only local/unconfirmed ones.
+     */
+    fun runEnrichment(force: Boolean = false) {
+        if (app.enrichmentManager.progress.value.isRunning) return
+        viewModelScope.launch {
+            val result = app.enrichmentManager.enrichAll(
+                force = force,
+                retryNotFound = !force,
+            )
+            val summary = if (result.processed == 0) {
+                "Все комиксы уже проверены. Нажмите «Заново», чтобы перепроверить всё."
+            } else {
+                buildString {
+                    append("Проверка и организация: подтверждено ${result.verified}, частично ${result.partial}, не найдено ${result.notFound}")
+                    if (result.errors > 0) append(", ошибок сети ${result.errors}")
+                    append(".")
+                }
+            }
+            emitMessage(summary)
+        }
     }
 
     fun onComicFilesPicked(uris: List<Uri>) {

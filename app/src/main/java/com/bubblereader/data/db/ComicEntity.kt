@@ -2,6 +2,7 @@ package com.bubblereader.data.db
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.bubblereader.data.model.MetadataStatus
 import com.bubblereader.data.model.ProcessingStatus
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
@@ -23,6 +24,22 @@ data class ComicEntity(
     val lastReadPage: Int = 0,
     val isCompleted: Boolean = false,
     val isFavorite: Boolean = false,
+    /** Canonical series name resolved from ComicInfo.xml or open sources. */
+    val seriesName: String = "",
+    /** Issue number within the series (0.0 when unknown, e.g. annuals or unnumbered). */
+    val issueNumber: Double = 0.0,
+    /** Story arc title confirmed by ComicInfo.xml or an open source. */
+    val storyArc: String = "",
+    /** Normalized arc key used to group all issues of the same story. */
+    val storyArcKey: String = "",
+    val arcStartYear: Int = 0,
+    val arcStartMonth: Int = 0,
+    val chronologyYear: Int = 0,
+    val chronologyMonth: Int = 0,
+    val metadataStatus: MetadataStatus = MetadataStatus.LOCAL,
+    val metadataSource: String = "",
+    val metadataNote: String = "",
+    val metadataCheckedAt: Long = 0L,
     /** Kept for database compatibility with older BubbleReader installs. */
     val bubbleSortVersion: Int = 0,
     val chaptersScanned: Boolean = false,

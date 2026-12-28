@@ -21,6 +21,8 @@ class ComicInfoParserTest {
           <Characters>Аня, Борис; Аня, Кот</Characters>
           <Notes>Скан пользователя.</Notes>
           <PageCount>32</PageCount>
+          <StoryArc>Сага о маяке</StoryArc>
+          <CoverDate>2026-05</CoverDate>
         </ComicInfo>
     """.trimIndent()
 
@@ -40,6 +42,8 @@ class ComicInfoParserTest {
         assertEquals(listOf("Аня", "Борис", "Кот"), meta.characters)
         assertEquals("Скан пользователя.", meta.notes)
         assertEquals(32, meta.pageCount)
+        assertEquals("Сага о маяке", meta.storyArc)
+        assertEquals("2026-05", meta.coverDate)
     }
 
     @Test

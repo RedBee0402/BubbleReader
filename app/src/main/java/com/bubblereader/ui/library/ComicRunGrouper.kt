@@ -139,6 +139,7 @@ object ComicRunGrouper {
                 when (entry) {
                     is LibraryShelfEntry.Single -> listOf(entry.comic)
                     is LibraryShelfEntry.Run -> entry.issues.map { it.comic }
+                    is LibraryShelfEntry.Arc -> entry.issues.map { it.comic }
                 }
             }
             .filter { it.processingStatus == ProcessingStatus.READY && !it.isCompleted }

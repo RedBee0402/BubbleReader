@@ -133,7 +133,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bubblereader.LocalVolumeKeyController
 import com.bubblereader.VolumeKeyListener
 import com.bubblereader.data.db.ChapterEntity
+import com.bubblereader.data.db.ComicEntity
 import com.bubblereader.data.model.ComicMetadata
+import com.bubblereader.data.model.MetadataStatus
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
 import com.bubblereader.detection.ComicPanel
@@ -243,6 +245,11 @@ fun ReaderScreen(
         !guidedViewEnabled
 
     val readingDirection = comic?.readingDirection ?: ReadingDirection.LTR
+    val hasOrganizationInfo = comic?.let { entity ->
+        entity.storyArc.isNotBlank() || entity.seriesName.isNotBlank() ||
+            entity.chronologyYear > 0 || entity.metadataStatus != MetadataStatus.LOCAL
+    } == true
+    val hasLocalInfo = metadata != null || hasOrganizationInfo
     val activeChapter = remember(chapters, currentPage) {
         if (chapters.size < 2) {
             null
@@ -580,7 +587,7 @@ fun ReaderScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (metadataLoaded && metadata != null) {
+                    if (metadataLoaded && hasLocalInfo) {
                         IconButton(
                             onClick = {
                                 viewModel.hideHud()
@@ -1059,11 +1066,12 @@ fun ReaderScreen(
             )
         }
 
-        if (showMetadataDialog) {
-            val info = metadata
-            if (info != null) {
-                ComicInfoDialog(metadata = info, onDismiss = { showMetadataDialog = false })
-            }
+        if (showMetadataDialog && (metadata != null || hasOrganizationInfo)) {
+            ComicInfoDialog(
+                metadata = metadata,
+                comic = comic,
+                onDismiss = { showMetadataDialog = false },
+            )
         }
     }
 }
@@ -1518,7 +1526,7 @@ private fun ChaptersSheet(
 }
 
 @Composable
-private fun ComicInfoDialog(metadata: ComicMetadata, onDismiss: () -> Unit) {
+private fun ComicInfoDialog(metadata: ComicMetadata?, comic: ComicEntity?, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
@@ -1528,30 +1536,73 @@ private fun ComicInfoDialog(metadata: ComicMetadata, onDismiss: () -> Unit) {
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(Spacing.s),
             ) {
                 Text(
-                    text = "Данные из ComicInfo.xml внутри архива. Работает офлайн.",
+                    text = "ComicInfo.xml внутри архива и сверка с открытыми источниками (Википедия, OpenLibrary).",
                     style = monoSmallStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (metadata.series.isNotBlank() || metadata.number.isNotBlank()) {
-                    InfoRow("Серия", listOf(metadata.series, metadata.number).filter { it.isNotBlank() }.joinToString(" №"))
+                if (comic != null && (comic.storyArc.isNotBlank() || comic.metadataStatus != MetadataStatus.LOCAL || comic.seriesName.isNotBlank())) {
+                    val statusLabel = when (comic.metadataStatus) {
+                        MetadataStatus.LOCAL -> "ожидает проверки"
+                        MetadataStatus.VERIFIED -> "подтверждено"
+                        MetadataStatus.PARTIAL -> "проверено частично"
+                        MetadataStatus.NOT_FOUND -> "совпадений не найдено"
+                        MetadataStatus.ERROR -> "нет связи с источником"
+                    }
+                    InfoRow(
+                        "История",
+                        comic.storyArc.ifBlank { "сюжетная арка не определена" } +
+                            if (comic.arcStartYear > 0) " (${comic.arcStartYear})" else "",
+                    )
+                    val issue = if (comic.issueNumber > 0.0) {
+                        val n = if (comic.issueNumber % 1.0 == 0.0) comic.issueNumber.toInt().toString() else comic.issueNumber.toString()
+                        " #$n"
+                    } else ""
+                    InfoRow("Серия и выпуск", comic.seriesName.ifBlank { "—" } + issue)
+                    val chrono = when {
+                        comic.chronologyYear <= 0 -> "не определена"
+                        comic.chronologyMonth in 1..12 -> {
+                            val months = arrayOf(
+                                "январь", "февраль", "март", "апрель", "май", "июнь",
+                                "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"
+                            )
+                            "${comic.chronologyYear}, ${months[comic.chronologyMonth - 1]}"
+                        }
+                        else -> comic.chronologyYear.toString()
+                    }
+                    InfoRow("Хронология", chrono)
+                    InfoRow("Проверка", statusLabel + if (comic.metadataSource.isNotBlank()) " • ${comic.metadataSource}" else "")
+                    if (comic.metadataNote.isNotBlank()) InfoRow("Примечание", comic.metadataNote)
                 }
-                if (metadata.title.isNotBlank()) InfoRow("Название", metadata.title)
-                if (metadata.authorsLabel.isNotBlank()) InfoRow("Авторы", metadata.authorsLabel)
-                if (metadata.publisher.isNotBlank()) {
-                    InfoRow("Издатель", listOf(metadata.publisher, metadata.year).filter { it.isNotBlank() }.joinToString(", "))
+                if (metadata != null) {
+                    if (metadata.series.isNotBlank() || metadata.number.isNotBlank()) {
+                        InfoRow("ComicInfo: серия", listOf(metadata.series, metadata.number).filter { it.isNotBlank() }.joinToString(" №"))
+                    }
+                    if (metadata.storyArc.isNotBlank()) InfoRow("ComicInfo: арка", metadata.storyArc)
+                    if (metadata.title.isNotBlank()) InfoRow("Название", metadata.title)
+                    if (metadata.authorsLabel.isNotBlank()) InfoRow("Авторы", metadata.authorsLabel)
+                    if (metadata.publisher.isNotBlank()) {
+                        InfoRow("Издатель", listOf(metadata.publisher, metadata.year).filter { it.isNotBlank() }.joinToString(", "))
+                    }
+                    if (metadata.genre.isNotBlank()) InfoRow("Жанр", metadata.genre)
+                    if (metadata.characters.isNotEmpty()) InfoRow("Персонажи", metadata.characters.joinToString(" • "))
+                    if (metadata.summary.isNotBlank()) InfoRow("Описание", metadata.summary)
+                    if (metadata.notes.isNotBlank()) InfoRow("Заметки", metadata.notes)
+                } else if (comic == null || !hasComicOrgFields(comic)) {
+                    Text("ComicInfo.xml не найден.", style = MaterialTheme.typography.bodyMedium)
                 }
-                if (metadata.genre.isNotBlank()) InfoRow("Жанр", metadata.genre)
-                if (metadata.characters.isNotEmpty()) InfoRow("Персонажи", metadata.characters.joinToString(" • "))
-                if (metadata.summary.isNotBlank()) InfoRow("Описание", metadata.summary)
-                if (metadata.notes.isNotBlank()) InfoRow("Заметки", metadata.notes)
             }
         },
     )
+}
+
+private fun hasComicOrgFields(comic: ComicEntity): Boolean {
+    return comic.storyArc.isNotBlank() || comic.seriesName.isNotBlank() ||
+        comic.metadataStatus != MetadataStatus.LOCAL || comic.chronologyYear > 0
 }
 
 @Composable

@@ -35,11 +35,17 @@ class ComicScanWorker(
         queueMutex.withLock {
             val db = BubbleReaderDatabase.getInstance(applicationContext)
             val comicDao = db.comicDao()
+            var processedAny = false
             try {
                 while (!isStopped) {
                     val next = comicDao.getNextPendingComic() ?: break
                     processComic(db, next)
+                    processedAny = true
                     yield()
+                }
+                if (processedAny) {
+                    // Every newly scanned comic is checked against open sources in the background.
+                    ComicEnrichmentWorker.enqueue(applicationContext)
                 }
                 Result.success()
             } catch (ce: CancellationException) {

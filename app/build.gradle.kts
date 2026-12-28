@@ -23,8 +23,8 @@ android {
         applicationId = "com.bubblereader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "3.0.0"
+        versionCode = 9
+        versionName = "3.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -132,4 +132,5 @@ dependencies {
 
     // Local JVM unit tests
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

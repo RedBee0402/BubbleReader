@@ -23,11 +23,14 @@ data class ComicMetadata(
     val characters: List<String> = emptyList(),
     val notes: String = "",
     val pageCount: Int? = null,
+    val storyArc: String = "",
+    val coverDate: String = "",
 ) {
     val hasAnyContent: Boolean
         get() = title.isNotBlank() || series.isNotBlank() || writer.isNotBlank() ||
             penciller.isNotBlank() || publisher.isNotBlank() || summary.isNotBlank() ||
-            characters.isNotEmpty() || notes.isNotBlank() || genre.isNotBlank()
+            characters.isNotEmpty() || notes.isNotBlank() || genre.isNotBlank() ||
+            storyArc.isNotBlank() || coverDate.isNotBlank()
 
     val authorsLabel: String
         get() = listOf(writer, penciller).filter { it.isNotBlank() }.distinct().joinToString(", ")
@@ -36,7 +39,7 @@ data class ComicMetadata(
 object ComicInfoParser {
     private val knownFields = setOf(
         "title", "series", "number", "writer", "penciller", "publisher", "year",
-        "genre", "summary", "characters", "notes", "pagecount"
+        "genre", "summary", "characters", "notes", "pagecount", "storyarc", "coverdate"
     )
 
     fun parse(xml: String?): ComicMetadata? {
@@ -90,6 +93,8 @@ object ComicInfoParser {
             characters = characters,
             notes = values["notes"].orEmpty(),
             pageCount = values["pagecount"]?.toIntOrNull(),
+            storyArc = values["storyarc"].orEmpty(),
+            coverDate = values["coverdate"].orEmpty(),
         ).takeIf { it.hasAnyContent }
     }
 }

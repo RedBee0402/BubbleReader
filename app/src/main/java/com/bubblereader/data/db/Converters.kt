@@ -1,6 +1,7 @@
 package com.bubblereader.data.db
 
 import androidx.room.TypeConverter
+import com.bubblereader.data.model.MetadataStatus
 import com.bubblereader.data.model.ProcessingStatus
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
@@ -27,4 +28,11 @@ class Converters {
     @TypeConverter
     fun toProcessingStatus(value: String): ProcessingStatus =
         ProcessingStatus.entries.firstOrNull { it.name == value } ?: ProcessingStatus.QUEUED
+
+    @TypeConverter
+    fun fromMetadataStatus(value: MetadataStatus): String = value.name
+
+    @TypeConverter
+    fun toMetadataStatus(value: String): MetadataStatus =
+        MetadataStatus.entries.firstOrNull { it.name == value } ?: MetadataStatus.LOCAL
 }

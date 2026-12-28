@@ -46,4 +46,35 @@ sealed class LibraryShelfEntry {
         val missingIssues: List<String>
             get() = ComicRunGrouper.findMissingIssueLabels(issues)
     }
+
+    /** All issues of one story arc, ordered chronologically. */
+    data class Arc(
+        val arcKey: String,
+        val title: String,
+        val seriesLabel: String,
+        val startYear: Int,
+        val startMonth: Int,
+        val issues: List<ArcIssueItem>,
+    ) : LibraryShelfEntry() {
+        override val stableKey: String = "arc_$arcKey"
+        override val sortTitle: String = title
+
+        val totalCount: Int
+            get() = issues.size
+
+        val completedCount: Int
+            get() = issues.count { it.comic.isCompleted }
+
+        val isFullyCompleted: Boolean
+            get() = issues.isNotEmpty() && completedCount == issues.size
+
+        val coverComic: ComicEntity
+            get() = issues.first().comic
+
+        val nextUnreadIssue: ArcIssueItem?
+            get() = issues.firstOrNull { !it.comic.isCompleted }
+
+        val yearLabel: String
+            get() = if (startYear > 0) startYear.toString() else ""
+    }
 }

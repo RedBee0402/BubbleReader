@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ComicEntity::class, BubbleEntity::class, ChapterEntity::class, ReadingEventEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -89,6 +89,23 @@ abstract class BubbleReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE comics ADD COLUMN seriesName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE comics ADD COLUMN issueNumber REAL NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE comics ADD COLUMN storyArc TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE comics ADD COLUMN storyArcKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE comics ADD COLUMN arcStartYear INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE comics ADD COLUMN arcStartMonth INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE comics ADD COLUMN chronologyYear INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE comics ADD COLUMN chronologyMonth INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE comics ADD COLUMN metadataStatus TEXT NOT NULL DEFAULT 'LOCAL'")
+                db.execSQL("ALTER TABLE comics ADD COLUMN metadataSource TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE comics ADD COLUMN metadataNote TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE comics ADD COLUMN metadataCheckedAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): BubbleReaderDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -101,7 +118,8 @@ abstract class BubbleReaderDatabase : RoomDatabase() {
                         MIGRATION_2_3,
                         MIGRATION_3_4,
                         MIGRATION_4_5,
-                        MIGRATION_5_6
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
                     )
                     .build()
                     .also { instance = it }

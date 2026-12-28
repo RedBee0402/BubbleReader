@@ -45,6 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -123,9 +124,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.bubblereader.data.db.ComicEntity
+import com.bubblereader.data.model.MetadataStatus
 import com.bubblereader.data.model.ProcessingStatus
 import com.bubblereader.data.model.ReadingDirection
 import com.bubblereader.data.model.ReadingMode
+import com.bubblereader.data.organization.EnrichmentProgress
 import com.bubblereader.ui.FoldLayoutPolicy
 import com.bubblereader.ui.theme.Spacing
 import com.bubblereader.ui.theme.monoLabelStyle
@@ -165,6 +168,7 @@ fun LibraryScreen(
     val pendingImports by viewModel.pendingImports.collectAsStateWithLifecycle()
     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val enrichmentProgress by viewModel.enrichmentProgress.collectAsStateWithLifecycle()
 
     var selectedFilter by rememberSaveable { mutableStateOf(LibraryFilter.ALL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -196,6 +200,7 @@ fun LibraryScreen(
     val filteredComics = remember(queryFiltered, selectedFilter) {
         when (selectedFilter) {
             LibraryFilter.ALL -> queryFiltered
+            LibraryFilter.STORY_ARCS -> queryFiltered.filter { it.storyArc.isNotBlank() }
             LibraryFilter.IN_PROGRESS -> queryFiltered.filter { !it.isCompleted && it.lastReadPage > 0 }
             LibraryFilter.FAVORITES -> queryFiltered.filter { it.isFavorite }
             LibraryFilter.COMPLETED -> queryFiltered.filter { it.isCompleted }
@@ -203,7 +208,7 @@ fun LibraryScreen(
             LibraryFilter.MANGA -> queryFiltered.filter { it.readingDirection == ReadingDirection.RTL }
         }
     }
-    val shelfEntries = remember(filteredComics) { ComicRunGrouper.groupAndSort(filteredComics) }
+    val shelfEntries = remember(filteredComics) { StoryArcGrouper.organize(filteredComics) }
     val queuePositions = remember(comics) { ComicQueuePlanner.computeQueuePositions(comics) }
     val queueSummary = remember(comics) { ComicQueuePlanner.computeQueueSummary(comics) }
     val continueReadingComic = remember(shelfEntries) { ComicRunGrouper.pickContinueReading(shelfEntries) }
@@ -215,13 +220,14 @@ fun LibraryScreen(
                 null -> null
                 is LibraryShelfEntry.Single -> entry.comic
                 is LibraryShelfEntry.Run -> entry.nextUnreadIssue?.comic ?: entry.coverComic
+                is LibraryShelfEntry.Arc -> entry.nextUnreadIssue?.comic ?: entry.coverComic
             }
     }
     val selectedComicForSheet = remember(comics, selectedComicIdForSheet) {
         selectedComicIdForSheet?.let { id -> comics.firstOrNull { it.id == id } }
     }
-    val selectedRunForSheet = remember(shelfEntries, selectedRunKeyForSheet) {
-        selectedRunKeyForSheet?.let { key -> shelfEntries.filterIsInstance<LibraryShelfEntry.Run>().firstOrNull { it.runKey == key } }
+    val selectedCollectionForSheet = remember(shelfEntries, selectedRunKeyForSheet) {
+        selectedRunKeyForSheet?.let { key -> shelfEntries.firstOrNull { it.stableKey == key } }
     }
     val comicPendingDelete = remember(comics, comicIdPendingDelete) {
         comicIdPendingDelete?.let { id -> comics.firstOrNull { it.id == id } }
@@ -274,9 +280,11 @@ fun LibraryScreen(
             LargeFlexibleTopAppBar(
                 title = { Text("Панель") },
                 subtitle = {
-                    val label = when (comics.size) {
-                        0 -> "Офлайн-библиотека комиксов"
-                        1 -> "1 комикс • всё локально"
+                    val arcCount = comics.count { it.storyArc.isNotBlank() }
+                    val label = when {
+                        comics.isEmpty() -> "Офлайн-библиотека комиксов"
+                        arcCount > 0 -> "${comics.size} комиксов • историй: $arcCount"
+                        comics.size == 1 -> "1 комикс • всё локально"
                         else -> "${comics.size} комиксов • всё локально"
                     }
                     Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -383,6 +391,7 @@ fun LibraryScreen(
                 Row(modifier = Modifier.fillMaxSize()) {
                     ComicShelfGrid(
                         entries = shelfEntries,
+                        libraryComics = comics,
                         totalComicsCount = comics.size,
                         queryFilteredEmpty = queryFiltered.isEmpty(),
                         expandedRunKeys = expandedRunKeys,
@@ -391,8 +400,11 @@ fun LibraryScreen(
                         queuePositions = queuePositions,
                         selectedFilter = selectedFilter,
                         searchQuery = searchQuery,
+                        enrichmentProgress = enrichmentProgress,
                         onSearchQueryChange = { searchQuery = it },
                         onSelectFilter = { selectedFilter = it },
+                        onOrganize = { viewModel.runEnrichment(force = false) },
+                        onRecheckAll = { viewModel.runEnrichment(force = true) },
                         columns = gridColumns,
                         sideMargin = paneMargin,
                         bottomContentPadding = scrollableBottomPadding,
@@ -402,7 +414,7 @@ fun LibraryScreen(
                         onToggleRunExpanded = { runKey ->
                             expandedRunKeys = if (runKey in expandedRunKeys) expandedRunKeys - runKey else expandedRunKeys + runKey
                         },
-                        onRunLongClick = { run -> selectedRunKeyForSheet = run.runKey },
+                        onRunLongClick = { entry -> selectedRunKeyForSheet = entry.stableKey },
                         onToggleCompleted = { comic -> viewModel.toggleComicCompleted(comic) },
                         onToggleFavorite = { comic -> viewModel.toggleFavorite(comic) },
                         onHeroReadClick = { comic -> onOpenComic(comic.id) },
@@ -432,6 +444,7 @@ fun LibraryScreen(
             } else {
                 ComicShelfGrid(
                     entries = shelfEntries,
+                    libraryComics = comics,
                     totalComicsCount = comics.size,
                     queryFilteredEmpty = queryFiltered.isEmpty(),
                     expandedRunKeys = expandedRunKeys,
@@ -440,8 +453,11 @@ fun LibraryScreen(
                     queuePositions = queuePositions,
                     selectedFilter = selectedFilter,
                     searchQuery = searchQuery,
+                    enrichmentProgress = enrichmentProgress,
                     onSearchQueryChange = { searchQuery = it },
                     onSelectFilter = { selectedFilter = it },
+                    onOrganize = { viewModel.runEnrichment(force = false) },
+                    onRecheckAll = { viewModel.runEnrichment(force = true) },
                     columns = gridColumns,
                     sideMargin = singlePaneMargin,
                     bottomContentPadding = scrollableBottomPadding,
@@ -461,7 +477,7 @@ fun LibraryScreen(
                     onToggleRunExpanded = { runKey ->
                         expandedRunKeys = if (runKey in expandedRunKeys) expandedRunKeys - runKey else expandedRunKeys + runKey
                     },
-                    onRunLongClick = { run -> selectedRunKeyForSheet = run.runKey },
+                    onRunLongClick = { entry -> selectedRunKeyForSheet = entry.stableKey },
                     onToggleCompleted = { comic -> viewModel.toggleComicCompleted(comic) },
                     onToggleFavorite = { comic -> viewModel.toggleFavorite(comic) },
                     onHeroReadClick = { comic -> onOpenComic(comic.id) },
@@ -590,7 +606,36 @@ fun LibraryScreen(
         }
     }
 
-    selectedRunForSheet?.let { run ->
+    selectedCollectionForSheet?.let { collection ->
+        val sheetTitle: String
+        val sheetComics: List<ComicEntity>
+        val sheetSubtitle: String
+        val sheetMissing: List<String>
+        val isArc: Boolean
+        when (collection) {
+            is LibraryShelfEntry.Run -> {
+                sheetTitle = collection.title
+                sheetComics = collection.issues.map { it.comic }
+                sheetSubtitle = "${collection.issueRangeLabel} • выпусков: ${collection.totalCount} • прочитано: ${collection.completedCount}"
+                sheetMissing = collection.missingIssues
+                isArc = false
+            }
+            is LibraryShelfEntry.Arc -> {
+                sheetTitle = collection.title
+                sheetComics = collection.issues.map { it.comic }
+                val yearTag = if (collection.startYear > 0) " • ${collection.startYear}" else ""
+                sheetSubtitle = "История${yearTag} • ${collection.seriesLabel.ifBlank { "серия не указана" }} • выпусков: ${collection.totalCount} • прочитано: ${collection.completedCount}"
+                sheetMissing = emptyList()
+                isArc = true
+            }
+            else -> {
+                sheetTitle = ""
+                sheetComics = emptyList()
+                sheetSubtitle = ""
+                sheetMissing = emptyList()
+                isArc = false
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { selectedRunKeyForSheet = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -602,43 +647,53 @@ fun LibraryScreen(
                     .padding(bottom = Spacing.xxl),
                 verticalArrangement = Arrangement.spacedBy(Spacing.m),
             ) {
-                Text(run.title, style = MaterialTheme.typography.titleLargeEmphasized)
+                Text(sheetTitle, style = MaterialTheme.typography.titleLargeEmphasized)
                 Text(
-                    text = "${run.issueRangeLabel} • выпусков: ${run.totalCount} • прочитано: ${run.completedCount}",
+                    text = sheetSubtitle,
                     style = monoSmallStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (run.missingIssues.isNotEmpty()) {
+                if (sheetMissing.isNotEmpty()) {
                     Text(
-                        text = "Пропущены выпуски: ${run.missingIssues.joinToString(", ")}",
+                        text = "Пропущены выпуски: ${sheetMissing.joinToString(", ")}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
                 Button(
                     onClick = {
-                        viewModel.setRunCompleted(run.title, run.issues.map { it.comic }, isCompleted = true)
+                        viewModel.setRunCompleted(sheetTitle, sheetComics, isCompleted = true)
                         selectedRunKeyForSheet = null
                     },
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Отметить все выпуски прочитанными") }
+                ) { Text(if (isArc) "Отметить всю историю прочитанной" else "Отметить все выпуски прочитанными") }
                 FilledTonalButton(
                     onClick = {
-                        viewModel.setRunCompleted(run.title, run.issues.map { it.comic }, isCompleted = false)
+                        viewModel.setRunCompleted(sheetTitle, sheetComics, isCompleted = false)
                         selectedRunKeyForSheet = null
                     },
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Отметить все выпуски непрочитанными") }
+                ) { Text(if (isArc) "Отметить всю историю непрочитанной" else "Отметить все выпуски непрочитанными") }
                 OutlinedButton(
                     onClick = {
-                        expandedRunKeys = if (run.runKey in expandedRunKeys) expandedRunKeys - run.runKey else expandedRunKeys + run.runKey
+                        val key = collection.stableKey
+                        expandedRunKeys = if (key in expandedRunKeys) expandedRunKeys - key else expandedRunKeys + key
                         selectedRunKeyForSheet = null
                     },
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (run.runKey in expandedRunKeys) "Свернуть серию" else "Показать все выпуски") }
+                ) {
+                    Text(
+                        when {
+                            isArc && collection.stableKey in expandedRunKeys -> "Свернуть историю"
+                            isArc -> "Показать все выпуски истории"
+                            collection.stableKey in expandedRunKeys -> "Свернуть серию"
+                            else -> "Показать все выпуски"
+                        }
+                    )
+                }
             }
         }
     }
@@ -672,6 +727,7 @@ fun LibraryScreen(
 @Composable
 private fun ComicShelfGrid(
     entries: List<LibraryShelfEntry>,
+    libraryComics: List<ComicEntity>,
     totalComicsCount: Int,
     queryFilteredEmpty: Boolean,
     expandedRunKeys: Set<String>,
@@ -680,8 +736,11 @@ private fun ComicShelfGrid(
     queuePositions: Map<Long, Int>,
     selectedFilter: LibraryFilter,
     searchQuery: String,
+    enrichmentProgress: EnrichmentProgress,
     onSearchQueryChange: (String) -> Unit,
     onSelectFilter: (LibraryFilter) -> Unit,
+    onOrganize: () -> Unit,
+    onRecheckAll: () -> Unit,
     columns: Int,
     sideMargin: Dp,
     bottomContentPadding: Dp,
@@ -689,7 +748,7 @@ private fun ComicShelfGrid(
     selectedComicId: Long?,
     onComicClick: (ComicEntity) -> Unit,
     onToggleRunExpanded: (String) -> Unit,
-    onRunLongClick: (LibraryShelfEntry.Run) -> Unit,
+    onRunLongClick: (LibraryShelfEntry) -> Unit,
     onToggleCompleted: (ComicEntity) -> Unit,
     onToggleFavorite: (ComicEntity) -> Unit,
     onHeroReadClick: (ComicEntity) -> Unit,
@@ -743,6 +802,15 @@ private fun ComicShelfGrid(
                     )
                 }
             }
+        }
+
+        item(key = "organization_banner", span = { GridItemSpan(maxLineSpan) }, contentType = "organization") {
+            OrganizationStatusBanner(
+                comics = libraryComics,
+                progress = enrichmentProgress,
+                onOrganize = onOrganize,
+                onRecheckAll = onRecheckAll,
+            )
         }
 
         if (heroComic != null && selectedComicId == null) {
@@ -837,6 +905,62 @@ private fun ComicShelfGrid(
                                 ComicRunCard(
                                     run = entry,
                                     onClick = { onToggleRunExpanded(entry.runKey) },
+                                    onLongClick = { onRunLongClick(entry) },
+                                )
+                            }
+                        }
+                    }
+                    is LibraryShelfEntry.Arc -> {
+                        if (entry.stableKey in expandedRunKeys) {
+                            item(
+                                key = "${entry.stableKey}_header",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "arc_header",
+                            ) {
+                                ExpandedArcHeader(
+                                    arc = entry,
+                                    onCollapse = { onToggleRunExpanded(entry.stableKey) },
+                                    onLongClick = { onRunLongClick(entry) },
+                                )
+                            }
+                            items(
+                                items = entry.issues,
+                                key = { item -> "${entry.stableKey}_issue_${item.comic.id}" },
+                                span = { _ -> GridItemSpan(maxLineSpan) },
+                                contentType = { "arc_issue" },
+                            ) { item ->
+                                val issueLabel = item.issueLabel.ifBlank {
+                                    StoryArcGrouper.buildIssueLabel(item.comic)
+                                }
+                                val syntheticIssue = RunIssueItem(
+                                    comic = item.comic,
+                                    parsed = ParsedComicRun(
+                                        seriesTitle = item.seriesName,
+                                        runKey = entry.arcKey,
+                                        issueNumber = item.comic.issueNumber,
+                                        rawIssueToken = issueLabel,
+                                        issueLabel = issueLabel,
+                                    ),
+                                )
+                                RunIssueRow(
+                                    issue = syntheticIssue,
+                                    queuePosition = queuePositions[item.comic.id],
+                                    selected = selectedComicId == item.comic.id,
+                                    primaryLabel = listOf(item.seriesName, issueLabel)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" "),
+                                    secondaryPrefix = if (item.chronologyYear > 0) "${item.chronologyYear} • " else "",
+                                    onClick = { onComicClick(item.comic) },
+                                    onLongClick = { onComicLongClick(item.comic) },
+                                    onToggleFavorite = { onToggleFavorite(item.comic) },
+                                    onToggleCompleted = { onToggleCompleted(item.comic) },
+                                )
+                            }
+                        } else {
+                            item(key = entry.stableKey, span = { GridItemSpan(1) }, contentType = "arc_card") {
+                                StoryArcCard(
+                                    arc = entry,
+                                    onClick = { onToggleRunExpanded(entry.stableKey) },
                                     onLongClick = { onRunLongClick(entry) },
                                 )
                             }
@@ -1064,6 +1188,382 @@ private fun ComicRunCard(
 }
 
 @Composable
+private fun StoryArcCard(
+    arc: LibraryShelfEntry.Arc,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.m)
+                .height(4.dp)
+                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                .background(MaterialTheme.colorScheme.tertiaryContainer),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.s)
+                .height(4.dp)
+                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+        )
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.large)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            shape = MaterialTheme.shapes.large,
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+        ) {
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.72f)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                ) {
+                    ComicCoverArt(comic = arc.coverComic, grayscale = arc.isFullyCompleted)
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(Spacing.s),
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        ) {
+                            Icon(Icons.Rounded.AutoStories, contentDescription = null, modifier = Modifier.size(12.dp))
+                            Text("История", maxLines = 1, style = monoSmallStyle())
+                        }
+                    }
+                    if (arc.issues.any { it.comic.isFavorite }) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(Spacing.s),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = "Есть избранные выпуски",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.padding(5.dp).size(15.dp),
+                            )
+                        }
+                    }
+                    if (arc.completedCount > 0) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(Spacing.s),
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ) {
+                            Text(
+                                text = if (arc.isFullyCompleted) "Прочитано" else "${arc.completedCount}/${arc.totalCount}",
+                                modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp),
+                                style = monoSmallStyle(),
+                            )
+                        }
+                    }
+                    if (arc.startYear > 0) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(Spacing.s),
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.inverseSurface,
+                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        ) {
+                            Text(
+                                text = arc.startYear.toString(),
+                                modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp),
+                                style = monoSmallStyle(),
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = arc.title,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = listOf(arc.seriesLabel, "${arc.totalCount} вып.").filter { it.isNotBlank() }.joinToString(" • "),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = monoSmallStyle(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandedArcHeader(
+    arc: LibraryShelfEntry.Arc,
+    onCollapse: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val source = arc.issues.firstOrNull { it.comic.metadataSource.isNotBlank() }?.comic?.metadataSource.orEmpty()
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .combinedClickable(onClick = onCollapse, onLongClick = onLongClick),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.m),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = arc.title,
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val parts = ArrayList<String>()
+                if (arc.startYear > 0) parts.add(arc.startYear.toString())
+                if (arc.seriesLabel.isNotBlank()) parts.add(arc.seriesLabel)
+                parts.add("${arc.completedCount}/${arc.totalCount} прочитано")
+                Text(
+                    text = parts.joinToString(" • "),
+                    style = monoSmallStyle(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (source.isNotBlank()) {
+                    Text(
+                        text = "Проверено: $source",
+                        style = monoSmallStyle(),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(Icons.Rounded.ExpandLess, contentDescription = "Свернуть историю")
+        }
+    }
+}
+
+@Composable
+private fun OrganizationStatusBanner(
+    comics: List<ComicEntity>,
+    progress: EnrichmentProgress,
+    onOrganize: () -> Unit,
+    onRecheckAll: () -> Unit,
+) {
+    if (comics.isEmpty()) return
+    val verified = comics.count { it.metadataStatus == MetadataStatus.VERIFIED }
+    val partial = comics.count { it.metadataStatus == MetadataStatus.PARTIAL }
+    val notFound = comics.count { it.metadataStatus == MetadataStatus.NOT_FOUND }
+    val errors = comics.count { it.metadataStatus == MetadataStatus.ERROR }
+    val local = comics.count { it.metadataStatus == MetadataStatus.LOCAL }
+    val arcCount = comics.count { it.storyArc.isNotBlank() }
+    val needsCheck = local + errors + notFound > 0
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.m),
+            verticalArrangement = Arrangement.spacedBy(Spacing.s),
+        ) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.m),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.padding(Spacing.s).size(20.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text("Автоорганизация по историям", style = MaterialTheme.typography.titleSmall)
+                    if (progress.isRunning) {
+                        Text(
+                            text = "Проверка по открытым источникам: ${progress.processed} из ${progress.total}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (progress.currentTitle.isNotBlank()) {
+                            Text(
+                                text = progress.currentTitle,
+                                style = monoSmallStyle(),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress.fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        )
+                    } else {
+                        val summary = buildString {
+                            append("Историй: $arcCount • подтверждено: $verified • частично: $partial")
+                            if (notFound > 0) append(" • не найдено: $notFound")
+                            if (errors > 0) append(" • ошибок сети: $errors")
+                            if (local > 0) append(" • ожидают: $local")
+                        }
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Википедия (EN/RU) и OpenLibrary сверяют серию, арку и годы; без сети остаётся локальная сортировка.",
+                            style = monoSmallStyle(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (!progress.isRunning) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.s, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onRecheckAll, shapes = ButtonDefaults.shapes()) {
+                        Text("Проверить всё заново", style = MaterialTheme.typography.labelMedium)
+                    }
+                    FilledTonalButton(
+                        onClick = onOrganize,
+                        enabled = needsCheck,
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = PaddingValues(horizontal = Spacing.m, vertical = Spacing.xs),
+                    ) {
+                        Text(
+                            text = if (needsCheck) "Проверить и организовать" else "Всё проверено",
+                            style = MaterialTheme.typography.labelMediumEmphasized,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComicOrganizationInfo(comic: ComicEntity) {
+    if (comic.metadataStatus == MetadataStatus.LOCAL && comic.storyArc.isBlank() && comic.chronologyYear == 0) return
+    val statusLabel = when (comic.metadataStatus) {
+        MetadataStatus.LOCAL -> "Ожидает проверки"
+        MetadataStatus.VERIFIED -> "Подтверждено по открытым источникам"
+        MetadataStatus.PARTIAL -> "Проверено частично"
+        MetadataStatus.NOT_FOUND -> "Совпадений не найдено"
+        MetadataStatus.ERROR -> "Нет связи с открытыми источниками"
+    }
+    val statusColor = when (comic.metadataStatus) {
+        MetadataStatus.VERIFIED -> MaterialTheme.colorScheme.primary
+        MetadataStatus.PARTIAL -> MaterialTheme.colorScheme.tertiary
+        MetadataStatus.NOT_FOUND, MetadataStatus.ERROR -> MaterialTheme.colorScheme.error
+        MetadataStatus.LOCAL -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.m),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "История и хронология",
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(statusLabel, style = monoSmallStyle(), color = statusColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OrganizationInfoLine("Сюжетная арка", comic.storyArc.ifBlank { "не определена" })
+            val seriesLabel = buildString {
+                append(comic.seriesName.ifBlank { "серия не указана" })
+                if (comic.issueNumber > 0.0) {
+                    val number = if (comic.issueNumber % 1.0 == 0.0) comic.issueNumber.toInt().toString() else comic.issueNumber.toString()
+                    append(" • выпуск #").append(number)
+                }
+            }
+            OrganizationInfoLine("Серия и выпуск", seriesLabel)
+            OrganizationInfoLine("Хронология", chronologyLabel(comic.chronologyYear, comic.chronologyMonth))
+            if (comic.metadataSource.isNotBlank()) {
+                OrganizationInfoLine("Источник", comic.metadataSource)
+            }
+            if (comic.metadataNote.isNotBlank()) {
+                Text(
+                    text = comic.metadataNote,
+                    style = monoSmallStyle(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrganizationInfoLine(label: String, value: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(112.dp))
+        Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+    }
+}
+
+private fun chronologyLabel(year: Int, month: Int): String {
+    if (year <= 0) return "не определена"
+    if (month !in 1..12) return year.toString()
+    val months = arrayOf(
+        "январь", "февраль", "март", "апрель", "май", "июнь",
+        "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"
+    )
+    return "$year • ${months[month - 1]}"
+}
+
+@Composable
 private fun ExpandedRunHeader(
     run: LibraryShelfEntry.Run,
     onCollapse: () -> Unit,
@@ -1117,6 +1617,8 @@ private fun RunIssueRow(
     issue: RunIssueItem,
     queuePosition: Int?,
     selected: Boolean,
+    primaryLabel: String? = null,
+    secondaryPrefix: String = "",
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -1148,13 +1650,14 @@ private fun RunIssueRow(
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = issue.parsed.issueLabel.ifBlank { comic.title },
+                    text = primaryLabel?.takeIf { it.isNotBlank() }
+                        ?: issue.parsed.issueLabel.ifBlank { comic.title },
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = comic.progressLabel(queuePosition),
+                    text = secondaryPrefix + comic.progressLabel(queuePosition),
                     style = monoSmallStyle(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1514,6 +2017,8 @@ private fun ExpandedComicDetailPane(
                         Text(metaText, color = MaterialTheme.colorScheme.onSurfaceVariant, style = monoLabelStyle())
                     }
                 }
+
+                ComicOrganizationInfo(comic)
 
                 if (comic.processingStatus == ProcessingStatus.PROCESSING && comic.pageCount > 0) {
                     val progress = (comic.processedPages.toFloat() / comic.pageCount.toFloat()).coerceIn(0f, 1f)
