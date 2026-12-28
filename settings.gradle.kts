@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "BubbleReader"
 include(":app")
+include(":desktop")
