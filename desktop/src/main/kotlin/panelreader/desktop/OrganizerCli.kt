@@ -1,10 +1,8 @@
 package panelreader.desktop
 
 import panelreader.desktop.core.ComicOrganizer
-import panelreader.desktop.core.ExecutedItem
-import panelreader.desktop.core.ExecutionStatus
-import panelreader.desktop.core.FileNames
-import panelreader.desktop.core.OfflineMetadataLookup
+import panelreader.desktop.core.MetadataStatus
+import panelreader.desktop.core.NetworkDiagnostics
 import panelreader.desktop.core.OrganizerOptions
 import panelreader.desktop.core.OrganizerPlanResult
 import panelreader.desktop.core.PlannedAction
@@ -17,7 +15,7 @@ import java.io.File
 import java.io.PrintStream
 
 object OrganizerCli {
-    const val VERSION = "1.0.0"
+    const val VERSION = "1.0.1"
 
     fun run(args: Array<String>, out: PrintStream = System.out, err: PrintStream = System.err): Int {
         if (args.isEmpty()) {
@@ -29,7 +27,7 @@ object OrganizerCli {
         val first = args[0]
         if (!first.startsWith("-")) {
             when (first.lowercase()) {
-                "plan", "apply", "undo", "help", "version" -> {
+                "plan", "apply", "undo", "check", "help", "version" -> {
                     command = first.lowercase()
                     startIndex = 1
                 }
@@ -49,6 +47,20 @@ object OrganizerCli {
         if (command == "version") {
             out.println("PanelReader Organizer $VERSION")
             return 0
+        }
+        if (command == "check") {
+            out.println("Проверка сети (прокси Java: ${NetworkDiagnostics.proxySummary()}):")
+            val checks = NetworkDiagnostics.checkAll()
+            checks.forEach { check ->
+                out.println("[${if (check.ok) "OK" else "ОШИБКА"}] ${check.name} — ${check.message}")
+            }
+            val failed = checks.filterNot { it.ok }
+            if (failed.isNotEmpty()) {
+                out.println()
+                out.println("Интернет может работать, а отдельные сервисы — быть недоступны (блокировка, VPN/прокси, антивирус с проверкой HTTPS, системное время).")
+                out.println("Java учитывает системный прокси Windows при запуске через panel-organizer-cli.bat / PanelReader Organizer.exe; для полностью офлайн-режима используйте --offline.")
+            }
+            return if (failed.isEmpty()) 0 else 3
         }
         if (rest.any { it == "--help" || it == "-h" }) {
             printHelp(out)
@@ -171,6 +183,10 @@ object OrganizerCli {
             item.error?.let { out.println("    ! $it") }
             if (org.note.isNotBlank()) out.println("    i ${org.note}")
         }
+        if (plan.items.any { it.organization.status == MetadataStatus.ERROR }) {
+            out.println()
+            out.println("Подсказка: часть источников недоступна. Команда `panel-organizer check` покажет, какие именно сервисы не отвечают и почему.")
+        }
     }
 
     private fun printSummary(summary: RunSummary, out: PrintStream) {
@@ -209,6 +225,7 @@ object OrganizerCli {
               panel-organizer apply --source <папка> [опции]
                                                       выполнить организацию (переместить/скопировать)
               panel-organizer undo  <undo-....json>   отменить перемещения по манифесту
+              panel-organizer check                   проверить доступность Википедии (EN/RU) и OpenLibrary
               panel-organizer version | --help
 
             Опции:
@@ -227,9 +244,15 @@ object OrganizerCli {
               panel-organizer apply --source "D:\Comics" --target "D:\Comics\Sorted"
               panel-organizer apply --source "D:\Comics" --offline --sort series --no-rename
               panel-organizer undo "D:\Comics\Sorted\.panel-organizer\undo-1700000000000.json"
+              panel-organizer check
+
+            Если интернет работает, а метаданные не находятся: выполните `check` — он покажет,
+            какой сервис (Википедия EN/RU или OpenLibrary) недоступен и с какой ошибкой.
+            Запуск через panel-organizer-cli.bat включает поддержку системного прокси Windows.
+            Для работы без сети используйте --offline (ComicInfo.xml и структура папок).
 
             Коды возврата: 0 — успешно, 1 — фатальная ошибка, 2 — неверные аргументы,
-                           3 — были ошибки по отдельным файлам.
+                           3 — были ошибки по отдельным файлам или сервисам.
             """.trimIndent()
         )
     }

@@ -100,7 +100,10 @@ data class LookupResult(
     val arc: ArcCandidate? = null,
     val series: SeriesCandidate? = null,
     val openLibrary: OpenLibraryInfo? = null,
+    /** Set only when every online service failed (no other source could be reached). */
     val networkError: String? = null,
+    /** Non-fatal note, e.g. Wikipedia failed but OpenLibrary was reachable. */
+    val warning: String? = null,
 )
 
 interface MetadataLookup {
@@ -111,28 +114,43 @@ class OfflineMetadataLookup : MetadataLookup {
     override fun lookup(query: EnrichmentQuery): LookupResult = LookupResult()
 }
 
-/** Wikipedia (EN/RU) + OpenLibrary lookup with an in-memory query cache. */
+/**
+ * Wikipedia (EN/RU) + OpenLibrary lookup with an in-memory query cache.
+ * A failure of one service never cancels the rest: if Wikipedia is unreachable (blocked, slow,
+ * TLS/proxy problem), OpenLibrary is still queried, and vice versa.
+ */
 class OnlineMetadataLookup(
-    private val wikipedia: WikipediaClient = WikipediaClient(),
-    private val openLibraryClient: OpenLibraryClient = OpenLibraryClient(),
+    private val wikipediaLookup: (EnrichmentQuery) -> WikiLookupOutcome = WikipediaClient()::lookup,
+    private val openLibraryLookup: (EnrichmentQuery) -> OpenLibraryOutcome = OpenLibraryClient()::lookup,
 ) : MetadataLookup {
     private val cache = HashMap<String, LookupResult>()
 
     override fun lookup(query: EnrichmentQuery): LookupResult {
         val key = query.cacheKey()
         cache[key]?.let { return it }
-        val outcome = wikipedia.lookup(query)
-        val networkFailed = outcome.networkError != null && outcome.arc == null && outcome.series == null
-        val openLibrary = if (!networkFailed && outcome.arc == null && outcome.series == null) {
-            runCatching { openLibraryClient.lookup(query) }.getOrNull()
+        val outcome = runCatching { wikipediaLookup(query) }
+            .getOrElse { WikiLookupOutcome(arc = null, series = null, language = "en", networkError = NetworkSupport.describeError(it)) }
+        val wikiFound = outcome.arc != null || outcome.series != null
+        val openLibraryOutcome = if (!wikiFound) {
+            runCatching { openLibraryLookup(query) }
+                .getOrElse { OpenLibraryOutcome(info = null, error = NetworkSupport.describeError(it)) }
         } else {
-            null
+            OpenLibraryOutcome(info = null, error = null)
         }
+        val openLibrary = openLibraryOutcome.info
+        val errors = ArrayList<String>()
+        if (outcome.networkError != null && !wikiFound) errors.add("Википедия: ${outcome.networkError}")
+        if (openLibraryOutcome.error != null && openLibrary == null) errors.add("OpenLibrary: ${openLibraryOutcome.error}")
+        // Total failure only when every service failed AND nothing was found.
+        val everythingFailed = !wikiFound && openLibrary == null &&
+            outcome.networkError != null && openLibraryOutcome.error != null
+        val warning = if (!everythingFailed && errors.isNotEmpty()) errors.joinToString("; ") else null
         val result = LookupResult(
             arc = outcome.arc,
             series = outcome.series,
             openLibrary = openLibrary,
-            networkError = if (networkFailed) outcome.networkError else null,
+            networkError = if (everythingFailed) errors.joinToString("; ").ifBlank { "нет соединения" } else null,
+            warning = warning,
         )
         cache[key] = result
         return result
@@ -203,13 +221,20 @@ class ComicOrganizer(
             val lookupResult = if (options.onlineLookup) lookup.lookup(query) else LookupResult()
             val networkFailed = lookupResult.networkError != null &&
                 lookupResult.arc == null && lookupResult.series == null
-            val organization = ComicOrganizationPlanner.plan(
+            val baseOrganization = ComicOrganizationPlanner.plan(
                 query = query,
                 arc = lookupResult.arc,
                 series = lookupResult.series,
                 openLibrary = lookupResult.openLibrary,
                 networkFailed = networkFailed,
             )
+            val organization = when {
+                networkFailed && !lookupResult.networkError.isNullOrBlank() ->
+                    baseOrganization.copy(note = "${baseOrganization.note} [${lookupResult.networkError}]".take(360))
+                !networkFailed && !lookupResult.warning.isNullOrBlank() ->
+                    baseOrganization.copy(note = "${baseOrganization.note} • ${lookupResult.warning}".take(360))
+                else -> baseOrganization
+            }
             val item = planDestination(comic, query, organization, reservedDestinations)
             items.add(item)
         }

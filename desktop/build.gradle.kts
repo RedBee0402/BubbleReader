@@ -3,7 +3,7 @@ plugins {
     application
 }
 
-version = "1.0.0"
+version = "1.0.1"
 
 kotlin {
     jvmToolchain(17)
@@ -16,6 +16,8 @@ application {
         "-Dfile.encoding=UTF-8",
         "-Dstdout.encoding=UTF-8",
         "-Dstderr.encoding=UTF-8",
+        // Use the Windows/system proxy settings (VPN/proxy apps), otherwise Java connects directly.
+        "-Djava.net.useSystemProxies=true",
     )
 }
 
@@ -65,6 +67,7 @@ tasks.register<Exec>("packageAppImage") {
         "--java-options", "-Dfile.encoding=UTF-8",
         "--java-options", "-Dstdout.encoding=UTF-8",
         "--java-options", "-Dstderr.encoding=UTF-8",
+        "--java-options", "-Djava.net.useSystemProxies=true",
     )
     doLast {
         val appDir = appImageDir.get().asFile
@@ -83,7 +86,7 @@ tasks.register<Exec>("packageAppImage") {
             listOf(
                 "@echo off",
                 "chcp 65001 >nul",
-                "\"%~dp0runtime\\bin\\java.exe\" -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp \"%~dp0app\\*\" panelreader.desktop.MainKt %*",
+                "\"%~dp0runtime\\bin\\java.exe\" -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Djava.net.useSystemProxies=true -cp \"%~dp0app\\*\" panelreader.desktop.MainKt %*",
                 "",
             ).joinToString("\r\n"),
             Charsets.US_ASCII,
@@ -91,7 +94,7 @@ tasks.register<Exec>("packageAppImage") {
         val readme = File(appDir, "README.txt")
         readme.writeText(
             "\uFEFF" + """
-            Панель Органайзер 1.0.0 — автоорганизация комиксов на ПК
+            Панель Органайзер ${project.version} — автоорганизация комиксов на ПК
             =========================================================
 
             Запуск графического интерфейса:
@@ -119,12 +122,19 @@ tasks.register<Exec>("packageAppImage") {
               panel-organizer-cli.bat apply --source "D:\Comics" --target "D:\Sorted"
               panel-organizer-cli.bat apply --source "D:\Comics" --offline --sort series --no-rename
               panel-organizer-cli.bat undo  "D:\Sorted\.panel-organizer\undo-....json"
+              panel-organizer-cli.bat check
 
             Важно:
               • "plan" ничего не меняет на диске, "apply" перемещает/копирует файлы;
               • копирование вместо перемещения: флажок "Копировать" или --copy;
               • интернет используется только для запросов к Википедии и OpenLibrary;
                 флажок "Искать метаданные онлайн" или --offline отключает сеть полностью;
+              • если пишет "нет связи с источником", хотя интернет работает: нажмите
+                "Проверить сеть" (или выполните panel-organizer-cli.bat check) — программа
+                покажет, какой сервис недоступен (Википедия EN/RU или OpenLibrary) и почему.
+                Java теперь учитывает системный прокси Windows (VPN/прокси-приложения);
+                если один из языков Википедии заблокирован, используется второй, а при
+                недоступности Википедии всё равно пробуется OpenLibrary;
               • перед первой организацией ценных коллекций сделайте резервную копию.
             """.trimIndent(),
             Charsets.UTF_8,

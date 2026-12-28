@@ -16,7 +16,6 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
-import javax.swing.DefaultCellEditor
 import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
@@ -37,6 +36,8 @@ import javax.swing.table.DefaultTableModel
 import panelreader.desktop.core.ComicOrganizer
 import panelreader.desktop.core.ExecutedItem
 import panelreader.desktop.core.ExecutionStatus
+import panelreader.desktop.core.MetadataStatus
+import panelreader.desktop.core.NetworkDiagnostics
 import panelreader.desktop.core.OfflineMetadataLookup
 import panelreader.desktop.core.OrganizerOptions
 import panelreader.desktop.core.OrganizerPlanResult
@@ -61,6 +62,7 @@ class OrganizerGui : JFrame("Панель Органайзер — автоор�
     private val applyButton = JButton("Выполнить")
     private val undoButton = JButton("Отменить перемещение")
     private val reportButton = JButton("Сохранить отчёт…")
+    private val checkNetworkButton = JButton("Проверить сеть")
     private val progressBar = JProgressBar(0, 100).apply { isStringPainted = true }
     private val statusLabel = JLabel("Готово")
     private val timeFormat = DateTimeFormatter.ofPattern("HH:mm:ss")
@@ -86,8 +88,8 @@ class OrganizerGui : JFrame("Панель Органайзер — автоор�
 
     init {
         defaultCloseOperation = EXIT_ON_CLOSE
-        minimumSize = Dimension(1020, 680)
-        setSize(1260, 820)
+        minimumSize = Dimension(1120, 700)
+        setSize(1300, 840)
         setLocationRelativeTo(null)
 
         val header = JLabel(
@@ -178,6 +180,7 @@ class OrganizerGui : JFrame("Панель Органайзер — автоор�
             add(applyButton)
             add(undoButton)
             add(reportButton)
+            add(checkNetworkButton)
         }
         val progressPanel = JPanel(BorderLayout(0, 2)).apply {
             preferredSize = Dimension(340, 46)
@@ -231,6 +234,7 @@ class OrganizerGui : JFrame("Панель Органайзер — автоор�
         applyButton.addActionListener { startApplying() }
         undoButton.addActionListener { startUndo() }
         reportButton.addActionListener { saveReport() }
+        checkNetworkButton.addActionListener { checkNetwork() }
 
         log("Выберите исходную папку с комиксами и нажмите «Анализ (предпросмотр)».")
         log("Поддерживаются CBZ, CBR, PDF и ZIP/RAR; папки сканируются рекурсивно.")
@@ -464,6 +468,43 @@ class OrganizerGui : JFrame("Панель Органайзер — автоор�
     // Table / helpers
     // -------------------------------------------------------------------------------------------
 
+    private fun checkNetwork() {
+        if (busy) return
+        checkNetworkButton.isEnabled = false
+        log("Проверка сети: Википедия (EN/RU), OpenLibrary…")
+        Thread {
+            val checks = NetworkDiagnostics.checkAll()
+            val proxy = NetworkDiagnostics.proxySummary()
+            ui {
+                log("Прокси Java: $proxy")
+                checks.forEach { check ->
+                    log((if (check.ok) "[OK] " else "[ОШИБКА] ") + "${check.name} — ${check.message}")
+                }
+                checkNetworkButton.isEnabled = true
+                val failed = checks.filterNot { it.ok }
+                val summary = buildString {
+                    append("Прокси Java: $proxy\n\n")
+                    checks.forEach { append((if (it.ok) "✓ " else "✗ ") + "${it.name}: ${it.message}\n") }
+                    if (failed.isNotEmpty()) {
+                        append(
+                            "\nИнтернет может работать, а Википедия или OpenLibrary — быть недоступны " +
+                                "из-за блокировки, VPN/прокси, антивируса с перехватом HTTPS или неверного времени. " +
+                                "Для работы без сети снимите галочку «Искать метаданные онлайн» (или используйте --offline)."
+                        )
+                    } else {
+                        append("\nВсе сервисы доступны.")
+                    }
+                }
+                JOptionPane.showMessageDialog(
+                    this,
+                    summary,
+                    "Проверка сети",
+                    if (failed.isEmpty()) JOptionPane.INFORMATION_MESSAGE else JOptionPane.WARNING_MESSAGE,
+                )
+            }
+        }.start()
+    }
+
     private fun showPlanRows(plan: OrganizerPlanResult) {
         plan.items.forEach { item ->
             val actionLabel = when (item.action) {
@@ -492,6 +533,11 @@ class OrganizerGui : JFrame("Панель Органайзер — автоор�
         }
         if (plan.items.isEmpty()) {
             log("В исходной папке не найдено поддерживаемых файлов (CBZ, CBR, PDF, ZIP, RAR).")
+        }
+        val unreachable = plan.items.filter { it.organization.status == MetadataStatus.ERROR }
+        if (unreachable.isNotEmpty()) {
+            log("Источники метаданных недоступны: ${unreachable.first().organization.note}")
+            log("Нажмите «Проверить сеть» — программа покажет, какой сервис не отвечает и с какой ошибкой.")
         }
         statusLabel.text = "План готов: ${plan.items.size} файлов"
         progressBar.isIndeterminate = false
@@ -567,6 +613,7 @@ class OrganizerGui : JFrame("Панель Органайзер — автоор�
         applyButton.isEnabled = !busy && planActions > 0
         reportButton.isEnabled = !busy && (lastPlan != null || lastSummary != null)
         undoButton.isEnabled = !busy && (lastManifest?.isFile == true || findLatestUndo() != null)
+        checkNetworkButton.isEnabled = !busy
         sourceField.isEnabled = !busy
         targetField.isEnabled = !busy
         onlineCheck.isEnabled = !busy

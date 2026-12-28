@@ -1,8 +1,5 @@
 package panelreader.desktop.core
 
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
@@ -13,6 +10,11 @@ data class WikiLookupOutcome(
     val language: String,
     val networkError: String? = null,
     val requests: Int = 0,
+)
+
+data class OpenLibraryOutcome(
+    val info: OpenLibraryInfo? = null,
+    val error: String? = null,
 )
 
 /** Keyless MediaWiki API client for English and Russian Wikipedia (blocking, desktop-friendly). */
@@ -27,22 +29,27 @@ class WikipediaClient(
         var bestSeries: SeriesCandidate? = null
         var bestSeriesLanguage = "en"
         var networkError: String? = null
+        var anySuccess = false
         requestCount = 0
 
         fun runSearch(lang: String, search: String): List<WikiSearchPage>? {
             val key = "$lang|$search"
-            pageCache[key]?.let { return it }
+            pageCache[key]?.let {
+                anySuccess = true
+                return it
+            }
             throttle()
             requestCount++
             return try {
                 val url = buildSearchUrl(lang, search)
                 val json = httpGet(url)
                 val pages = parseGeneratorSearchPages(json)
+                anySuccess = true
                 if (pageCache.size > 300) pageCache.clear()
                 pageCache[key] = pages
                 pages
             } catch (e: Throwable) {
-                networkError = e.message ?: "сетевая ошибка"
+                networkError = NetworkSupport.describeError(e)
                 null
             }
         }
@@ -54,7 +61,10 @@ class WikipediaClient(
             for ((index, search) in queries.withIndex()) {
                 val pages = runSearch(lang, search)
                 if (pages == null) {
-                    break@outer // network unavailable: no point hammering further
+                    // One Wikipedia endpoint may be blocked/unreachable while the other works:
+                    // try the second language before declaring a network failure.
+                    if (lang == "en") continue@outer
+                    break@outer
                 }
                 val arc = WikipediaPageMatcher.bestArc(query, pages, lang)
                 if (arc != null) {
@@ -80,7 +90,8 @@ class WikipediaClient(
             arc = null,
             series = bestSeries,
             language = bestSeriesLanguage,
-            networkError = if (bestSeries == null) networkError else null,
+            // If at least one endpoint/request succeeded, this is "not found", not "no network".
+            networkError = if (bestSeries == null && !anySuccess) networkError else null,
             requests = requestCount,
         )
     }
@@ -137,20 +148,13 @@ class WikipediaClient(
     }
 
     private fun httpGet(url: String): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.requestMethod = "GET"
-        connection.connectTimeout = 12_000
-        connection.readTimeout = 25_000
-        connection.instanceFollowRedirects = true
-        connection.setRequestProperty("User-Agent", "PanelReaderOrganizer/1.0 (Windows PC comic organizer; open metadata check)")
-        connection.setRequestProperty("Accept", "application/json")
-        try {
-            val code = connection.responseCode
-            if (code !in 200..299) throw IOException("Wikipedia HTTP $code")
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            connection.disconnect()
-        }
+        return NetworkSupport.getText(
+            url = url,
+            connectTimeoutMs = 15_000,
+            readTimeoutMs = 30_000,
+            retries = 1,
+            userAgent = "PanelReaderOrganizer/1.0 (Windows PC comic organizer; open metadata check)",
+        )
     }
 
     companion object {
@@ -191,28 +195,25 @@ class WikipediaClient(
 /** Keyless OpenLibrary search fallback for publication year and author hints. */
 class OpenLibraryClient {
 
-    fun lookup(query: EnrichmentQuery): OpenLibraryInfo? {
+    fun lookup(query: EnrichmentQuery): OpenLibraryOutcome {
         val searchTerm = listOf(query.seriesName, query.localArc, query.folderArcHint, query.issueTitle)
             .firstOrNull { it.isNotBlank() }
             ?.trim()
-            ?: return null
+            ?: return OpenLibraryOutcome()
         val encoded = URLEncoder.encode(searchTerm, "UTF-8").replace("+", "%20")
         val url = "https://openlibrary.org/search.json?q=$encoded&limit=3&fields=title,first_publish_year,author_name,publisher"
-        val json = try {
-            val connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 20_000
-            connection.setRequestProperty("User-Agent", "PanelReaderOrganizer/1.0 (Windows PC comic organizer)")
-            try {
-                if (connection.responseCode !in 200..299) return null
-                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } finally {
-                connection.disconnect()
-            }
-        } catch (_: Throwable) {
-            return null
+        return try {
+            val json = NetworkSupport.getText(
+                url = url,
+                connectTimeoutMs = 12_000,
+                readTimeoutMs = 25_000,
+                retries = 1,
+                userAgent = "PanelReaderOrganizer/1.0 (Windows PC comic organizer)",
+            )
+            OpenLibraryOutcome(info = parseOpenLibrary(json, searchTerm), error = null)
+        } catch (t: Throwable) {
+            OpenLibraryOutcome(info = null, error = NetworkSupport.describeError(t))
         }
-        return parseOpenLibrary(json, searchTerm)
     }
 
     companion object {
